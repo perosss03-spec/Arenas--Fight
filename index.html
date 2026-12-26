@@ -1178,8 +1178,12 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     { key: '', id: 'bende', name: 'BENDAGGI', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 5, reload: 0, time: 2, healthHeal: 20, bg: '#f8fafc', accent: '#16a34a' },
     { key: '', id: 'bigshield', name: 'POZIONE SCUDO', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 2, reload: 0, time: 3.2, heal: 50, bg: '#38bdf8', accent: '#1d4ed8' },
     { key: '', id: 'slurp', name: 'SUCCO SLURP', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 4, reload: 0, time: 2.2, heal: 25, healthHeal: 25, bg: '#a855f7', accent: '#581c87' },
+    { key: '', id: 'revolver', name: 'REVOLVER', head: 2, dmg: 48, rate: 0.55, range: 380, speed: 800, spread: 0.02, pellets: 1, mag: 6, reload: 1.5, sfx: 'shotgun', bg: '#b45309', accent: '#451a03' },
+    { key: '', id: 'lmg', name: 'MITRAGLIATRICE', head: 1.5, dmg: 19, rate: 0.11, range: 380, speed: 660, spread: 0.08, pellets: 1, mag: 60, reload: 3, sfx: 'ar', bg: '#4d7c0f', accent: '#1a2e05' },
+    { key: '', id: 'tattico', name: 'POMPA TATTICO', head: 1.5, dmg: 17, rate: 0.42, range: 160, speed: 540, spread: 0.22, pellets: 5, mag: 8, reload: 1.6, sfx: 'shotgun', bg: '#be123c', accent: '#4c0519' },
+    { key: '', id: 'boogie', name: 'GRANATA BALLERINA', dmg: 0, rate: 0.8, range: 0, speed: 0, spread: 0, pellets: 1, mag: 2, reload: 0, bg: '#db2777', accent: '#831843' },
   ];
-  const CHARGE_TIME = 1.2, STACK = { 3: { n: 2, max: 6 }, 7: { n: 1, max: 3 }, 11: { n: 3, max: 6 }, 12: { n: 2, max: 4 }, 13: { n: 3, max: 6 }, 14: { n: 1, max: 2 }, 15: { n: 2, max: 4 } };
+  const CHARGE_TIME = 1.2, STACK = { 3: { n: 2, max: 6 }, 7: { n: 1, max: 3 }, 11: { n: 3, max: 6 }, 12: { n: 2, max: 3 }, 13: { n: 3, max: 6 }, 14: { n: 1, max: 2 }, 15: { n: 2, max: 4 }, 19: { n: 2, max: 4 } };
   const drinkTime = (s) => WEAPONS[s]?.time || DRINK_TIME;
 
   // =========================================================
@@ -1204,7 +1208,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   // ===== MIRA (tasto destro, solo armi da fuoco) =====
   const AIM_ZOOM = 0.72;   // più basso = visuale più lontana
   const AIM_TURN = 7;      // più basso = rotazione più lenta
-  const AIM_SLOTS = [1, 2, 4];
+  const AIM_SLOTS = [1, 2, 4, 9, 16, 17, 18];
   const worldX = () => mouse.x / cam.zoom + cam.x;
   const worldY = () => mouse.y / cam.zoom + cam.y;
   const isAiming = () => gameState === 'playing' && !!mouse.right && !edit && !buildMode && AIM_SLOTS.includes(player.slot);
@@ -1263,7 +1267,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   const spectate = (step) => { const l = living(); spec = l[(l.indexOf(focus()) + step + l.length) % l.length]; };
 
   function setArena(big) {
-    ARENA_COLS = big === 2 ? 120 : big ? 56 : 32; ARENA_ROWS = big === 2 ? 92 : big ? 42 : 24;
+    ARENA_COLS = big === 2 ? 156 : big ? 56 : 32; ARENA_ROWS = big === 2 ? 120 : big ? 42 : 24;
     ARENA_W = ARENA_COLS * TILE; ARENA_H = ARENA_ROWS * TILE;
     GRID_COLS = (ARENA_W - TILE * 2) / CELL; GRID_ROWS = (ARENA_H - TILE * 2) / CELL;
   }
@@ -1365,19 +1369,41 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   }
   const addMats = (n) => { me.mats = Math.min(999, me.mats + n); };
   const onScreen = (x, y, m = 120) => x > cam.x - m && y > cam.y - m && x < cam.x + W / cam.zoom + m && y < cam.y + H / cam.zoom + m;
-  const shape = (a) => 0.9 + 0.07 * Math.sin(3 * a) + 0.04 * Math.sin(7 * a);
+  // Le 3 mappe battle royale: forma, biomi, laghi [x, y, raggio in celle], città, punti di interesse, spiagge
+  const MAPS = [
+    { name: 'ISOLA CLASSICA', shape: (a) => 0.9 + 0.07 * Math.sin(3 * a) + 0.04 * Math.sin(7 * a),
+      snow: (v) => -0.45 - 0.9 * v + 0.04 * Math.sin(v * 14), sand: (v) => 0.35 + 0.3 * v + 0.04 * Math.sin(v * 17),
+      lakes: [[0.5, 0.29, 3.2], [0.27, 0.5, 3.2], [0.73, 0.5, 3.2]],
+      cities: [['PORTO GHIACCIO', 0.26, 0.27], ['DUNE CITY', 0.74, 0.26], ['CENTRO CITTÀ', 0.5, 0.5], ['BORGO BOSCO', 0.28, 0.73], ['FABBRICA', 0.72, 0.73]],
+      marks: [['TORRE RADIO', 0.5, 0.12], ['BAITA DEL LAGO', 0.12, 0.48], ['STAZIONE PIXEL', 0.88, 0.49], ['BUNKER 07', 0.5, 0.88]],
+      beaches: ['LIDO SOLE', 'BAIA CORALLO', 'SPIAGGIA AZZURRA'] },
+    { name: 'TERRE GHIACCIATE', shape: (a) => 0.89 + 0.11 * Math.cos(2 * a) + 0.01 * Math.sin(9 * a),
+      snow: (v) => 0.6 - 0.4 * v * v + 0.05 * Math.sin(v * 11), sand: () => 3,
+      lakes: [[0.5, 0.55, 6], [0.36, 0.75, 2.4], [0.64, 0.75, 2.4]],
+      cities: [['BASE POLARE', 0.22, 0.37], ['VILLA NEVE', 0.22, 0.65], ['FORTE GELO', 0.5, 0.27], ['PINETA', 0.78, 0.37], ['MINIERA', 0.78, 0.65]],
+      marks: [['FARO DI GHIACCIO', 0.36, 0.25], ['IGLOO', 0.35, 0.55], ['FUNIVIA', 0.9, 0.5], ['BUNKER ARTICO', 0.5, 0.82]],
+      beaches: ['COSTA BRINA', 'BAIA PINGUINO', 'LIDO ICEBERG'] },
+    { name: 'DESERTO ROVENTE', shape: (a) => 0.88 + 0.1 * Math.sin(5 * a) + 0.02 * Math.sin(2 * a),
+      snow: () => -3, sand: (v) => -0.55 + 0.2 * Math.sin(v * 3) + 0.04 * Math.sin(v * 17),
+      lakes: [[0.34, 0.65, 2.6], [0.66, 0.65, 2.6], [0.64, 0.3, 2.6]],
+      cities: [['EL CACTUS', 0.5, 0.24], ['CANYON CITY', 0.25, 0.42], ['PIAZZA MIRAGGIO', 0.5, 0.51], ['RAFFINERIA', 0.75, 0.42], ['PUEBLO ORO', 0.5, 0.76]],
+      marks: [['TORRE DEL SOLE', 0.35, 0.28], ['OASI', 0.14, 0.6], ['STAZIONE FANTASMA', 0.85, 0.6], ['BUNKER SABBIA', 0.5, 0.9]],
+      beaches: ['SPIAGGIA DUNA', 'BAIA SCORPIONE', 'LIDO TRAMONTO'] },
+  ];
+  let MAP = MAPS[0];
+  const shape = (a) => MAP.shape(a);
   function inLand(x, y, margin = 0) {
     const u = (x - ARENA_W / 2) / (ARENA_W / 2 - 220), v = (y - ARENA_H / 2) / (ARENA_H / 2 - 220);
     return Math.hypot(u, v) < shape(Math.atan2(v, u)) - margin / (ARENA_H / 2);
   }
   const coast = (a, f) => ({ x: ARENA_W / 2 + (ARENA_W / 2 - 220) * shape(a) * f * Math.cos(a), y: ARENA_H / 2 + (ARENA_H / 2 - 220) * shape(a) * f * Math.sin(a) });
   function toLand(p) { for (let n = 0; n < 40 && !inLand(p.x, p.y, 90); n++) { p.x += (ARENA_W / 2 - p.x) * 0.08; p.y += (ARENA_H / 2 - p.y) * 0.08; } return p; }
-  const snowEdge = (v) => -0.45 - 0.9 * v + 0.04 * Math.sin(v * 14), sandEdge = (v) => 0.35 + 0.3 * v + 0.04 * Math.sin(v * 17);
+  const snowEdge = (v) => MAP.snow(v), sandEdge = (v) => MAP.sand(v);
   function biome(x, y) {
     const u = x / ARENA_W * 2 - 1, v = y / ARENA_H * 2 - 1;
     return u < snowEdge(v) ? 'snow' : u > sandEdge(v) ? 'desert' : 'grass';
   }
-  const lakeSpots = () => [[0.5, 0.29], [0.27, 0.5], [0.73, 0.5]].map(([fx, fy]) => ({ x: GRID_X + Math.round(fx * GRID_COLS) * CELL, y: GRID_Y + Math.round(fy * GRID_ROWS) * CELL, r: CELL * 3.2 }));
+  const lakeSpots = () => MAP.lakes.map(([fx, fy, r]) => ({ x: GRID_X + Math.round(fx * GRID_COLS) * CELL, y: GRID_Y + Math.round(fy * GRID_ROWS) * CELL, r: CELL * r * 1.3 }));
   // isola, biomi e laghi: usata sia dal mondo (k = 1) sia dalla mappa
   function paintIsland(k, ctx) {
     const path = (f) => { ctx.beginPath(); for (let n = 0; n < 120; n++) { const p = coast(n / 120 * Math.PI * 2, f); ctx.lineTo(p.x * k, p.y * k); } ctx.closePath(); };
@@ -1444,14 +1470,14 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     brPlayerCount = match?.br ? clamp(Math.round(match.brCount || 20), 18, 30) : Math.floor(rnd(25, 31));
     builds.clear(); rockets = []; spec = null; showMap = false; me = player; me.mats = 0;
     const seed = Number(match?.brSeed) || Math.floor(Math.random() * 0x7fffffff);
-    const mapRotation = seed % 4;
-    const rotateMapPoint = (fx, fy) => { let x = fx - 0.5, y = fy - 0.5; for (let n = 0; n < mapRotation; n++) [x, y] = [-y, x]; return [x + 0.5, y + 0.5]; };
-    const cities = [['PORTO GHIACCIO', 0.26, 0.27], ['DUNE CITY', 0.74, 0.26], ['CENTRO CITTÀ', 0.5, 0.5], ['BORGO BOSCO', 0.28, 0.73], ['FABBRICA', 0.72, 0.73]]
-      .map(([name, fx, fy]) => { const [rx, ry] = rotateMapPoint(fx, fy); return { name, ci: Math.round(rx * GRID_COLS) - 3, cj: Math.round(ry * GRID_ROWS) - 3 }; })
-      .map((c) => ({ ...c, x: GRID_X + (c.ci + 3) * CELL, y: GRID_Y + (c.cj + 3) * CELL, r: CELL * 3.3 }));
+    MAP = MAPS[seed % MAPS.length]; terrain = null; // mappa a caso, uguale per tutti i giocatori
+
+    const cities = MAP.cities
+      .map(([name, fx, fy]) => ({ name, ci: Math.round(fx * GRID_COLS) - 4, cj: Math.round(fy * GRID_ROWS) - 4 }))
+      .map((c) => ({ ...c, x: GRID_X + (c.ci + 4) * CELL, y: GRID_Y + (c.cj + 4) * CELL, r: CELL * 4.3 }));
     const chests = [], trees = [];
     const wall = (dir, i, j, mask) => builds.set(buildKey({ type: 'wall', dir, i, j }), { type: 'wall', dir, i, j, mask, hp: 150, maxHp: 150, owner: 'map', hitFlash: 0 });
-    const houses = cities.flatMap((c, n) => [[0, 0], [3, 0], [0, 3], [3, 3]].map(([di, dj]) => ({ i: c.ci + di, j: c.cj + dj, n, a: 1 })));
+    const houses = cities.flatMap((c, n) => [[0, 0], [3, 0], [6, 0], [0, 3], [6, 3], [0, 6], [3, 6], [6, 6]].map(([di, dj]) => ({ i: c.ci + di, j: c.cj + dj, n, a: 1 })));
     const inCity = (x, y) => cities.some((c) => Math.abs(x - c.x) < c.r && Math.abs(y - c.y) < c.r);
     const buildHouse = ({ i, j }) => {
       const full = [true, true, true];
@@ -1476,8 +1502,9 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       const spot = freeSpot(h.i, h.j); if (!spot) return; h.i = spot.i; h.j = spot.j;
       houses.push(h); buildHouse(h); addHouseLoot(h, 3);
     });
-    const beaches = [['LIDO SOLE', -1.15], ['BAIA CORALLO', 0.38], ['SPIAGGIA AZZURRA', 2.75]].map(([name, baseAngle]) => {
-      const a = baseAngle + mapRotation * Math.PI / 2;
+    const beaches = [-1.15, 0.38, 2.75].map((a, b) => {
+      const name = MAP.beaches[b];
+
       const mid = coast(a, 0.78);
       [-0.055, 0.055].forEach((d, n) => {
         const p = coast(a + d, 0.79), h = { i: Math.round((p.x - GRID_X) / CELL) - 1, j: Math.round((p.y - GRID_Y) / CELL) - 1, n: n + 1, a: 1, single: true };
@@ -1493,7 +1520,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     });
     // Case singole fuori dai blocchi delle città: sono edifici visitabili con loot.
     let singlesAdded = 0;
-    for (let attempt = 0; attempt < 2400 && singlesAdded < 12; attempt++) {
+    for (let attempt = 0; attempt < 2400 && singlesAdded < 20; attempt++) {
       const i = Math.floor(Math.random() * Math.max(1, GRID_COLS - 2));
       const j = Math.floor(Math.random() * Math.max(1, GRID_ROWS - 2));
       const x = GRID_X + (i + 1) * CELL, y = GRID_Y + (j + 1) * CELL;
@@ -1513,16 +1540,11 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       return { x, y };
     };
     // Punti di interesse aggiuntivi, con loot concentrato e identità visiva.
-    const landmarks = [
-      { name: 'TORRE RADIO', fx: 0.50, fy: 0.12, type: 'tower' },
-      { name: 'BAITA DEL LAGO', fx: 0.12, fy: 0.48, type: 'lake' },
-      { name: 'STAZIONE PIXEL', fx: 0.88, fy: 0.49, type: 'station' },
-      { name: 'BUNKER 07', fx: 0.50, fy: 0.88, type: 'bunker' }
-    ].map((p) => { const [fx, fy] = rotateMapPoint(p.fx, p.fy); return { ...p, x: ARENA_W * fx, y: ARENA_H * fy }; });
+    const landmarks = ['tower', 'lake', 'station', 'bunker'].map((type, n) => { const [name, fx, fy] = MAP.marks[n]; return { name, type, x: ARENA_W * fx, y: ARENA_H * fy }; });
     landmarks.forEach((p) => { for (let i = 0; i < 3; i++) chests.push({ x: p.x + rnd(-85, 85), y: p.y + rnd(-75, 75), landmark: p.name }); });
     // Casse sparse aggiuntive per evitare zone vuote lontano dai centri abitati.
-    for (let n = 0; n < 55; n++) chests.push(free());
-    for (let g = 0; g < 135; g++) {
+    for (let n = 0; n < 90; n++) chests.push(free());
+    for (let g = 0; g < 220; g++) {
       const p = free();
       for (let n = 0; n < 4; n++) {
         const x = p.x + rnd(-110, 110), y = p.y + rnd(-110, 110);
@@ -1530,10 +1552,10 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       }
     }
     const side = Math.random() < 0.5 ? 1 : -1, y0 = rnd(0.25, 0.75) * ARENA_H;
-    const decor = Array.from({ length: 1500 }, (_, n) => ({ ...free(), k: n % 4 }));
+    const decor = Array.from({ length: 2500 }, (_, n) => ({ ...free(), k: n % 4 }));
     const isle = { x: ARENA_W * 0.5, y: ARENA_H * 0.82 };
     brLootSeq = 0; brWorldSeq = 0;
-    BR = { t: match?.br ? -5 : -16, seed, mapRotation, mapName: ['ISOLA CLASSICA', 'ISOLA GIRATA', 'ISOLA CAPOVOLTA', 'ISOLA RUOTATA'][mapRotation], cities, landmarks, chests, trees, houses, loot: [], decor, isle, beaches,
+    BR = { t: match?.br ? -5 : -16, seed, mapName: MAP.name, cities, landmarks, chests, trees, houses, loot: [], decor, isle, beaches,
       nextAirdropAt: BR_BUS + 34 + (seed % 13), airdrop: null,
       nextEventAt: BR_BUS + 58 + (seed % 17), event: null,
       xp0: Math.floor(P.xp || 0),
@@ -1576,7 +1598,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     });
     zone = { x: ARENA_W * rnd(0.35, 0.65), y: ARENA_H * rnd(0.35, 0.65), r: Math.hypot(ARENA_W, ARENA_H) * 0.6, t: 0, tick: 0 };
   }
-  const BR_LOOT_POOL = [1, 1, 2, 2, 4, 4, 3, 3, 3, 7, 7, 8, 8, 9, 5, 5, 6, 6, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 15, 15, 15];
+  const BR_LOOT_POOL = [1, 1, 2, 2, 4, 4, 3, 3, 3, 7, 7, 8, 8, 9, 5, 5, 6, 6, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 15, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 19];
   const BR_RARITIES = [
     { id: 'COMUNE', color: '#cbd5e1', weight: 46, damage: 1 },
     { id: 'NON COMUNE', color: '#4ade80', weight: 27, damage: 1.04 },
@@ -1597,7 +1619,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   }
   const canTake = (e, w) => e.loadout.includes(w) ? !!STACK[w] && e.ammo[w] < STACK[w].max : e.loadout.length < 6;
   function giveBRLoot(e, w, rarity = 'COMUNE', count) {
-    if (!e || (e.isBot && w > 10 && !(w >= 13 && w <= 15)) || !canTake(e, w)) return false; // i bot usano le cure ma non gli esplosivi
+    if (!e || (e.isBot && (w === 11 || w === 12 || w === 19)) || !canTake(e, w)) return false; // i bot usano le cure ma non gli esplosivi
     const st = STACK[w];
     if (e.loadout.includes(w)) { e.ammo[w] = Math.min(st.max, e.ammo[w] + (count ?? st.n)); return true; }
     e.loadout.push(w); e.weaponRarity = e.weaponRarity || {}; e.weaponRarity[w] = rarity;
@@ -1867,8 +1889,8 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     BR.loot = BR.loot.filter((item) => !item.taken);
   }
   // Scelta del bersaglio: nessun favore al player, vince lo scontro più conveniente
-  const gunsOf = (e) => (e.loadout || []).filter((w) => w === 1 || w === 2 || w === 4 || w === 8 || w === 9);
-  const pickGun = (guns, d) => (d < 130 && guns.find((w) => w === 1 || w === 8)) || guns[guns.length - 1];
+  const gunsOf = (e) => (e.loadout || []).filter((w) => w === 1 || w === 2 || w === 4 || w === 8 || w === 9 || w >= 16);
+  const pickGun = (guns, d) => (d < 130 && guns.find((w) => w === 1 || w === 8 || w === 18)) || guns[guns.length - 1];
   const botGun = (b, d = 0) => pickGun(gunsOf(b), d) ?? 1; // d = distanza dal bersaglio
   const power = (e) => e.hp + e.shield + gunsOf(e).length * 25;
   function chooseTarget(b) {
@@ -2119,6 +2141,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
         b.stuckT = 0;
       }
       // Esulta dopo una kill soltanto se non ci sono avversari vicini.
+      if (b.boogie > 0) { b.walking = false; return; }
       if (b.danceT > 0) {
         const nearbyEnemy = living().some((o) => o !== b && !mates(o, b) && o.hp > 0 && o.air <= 0 && dist(b, o) < 480);
         if (nearbyEnemy) b.danceT = 0;
@@ -2351,18 +2374,47 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     for (let n = -5; n <= 5; n++) at(n * 17, -52 + Math.abs(n) * -2, 7, 9, ['#ef4444', '#fde047', '#38bdf8'][(n + 6) % 3]); // bandierine
     at(-18, 66, 36, 7, '#78350f');
     blob(x, y + 57, 10, 13 + Math.sin(T * 14) * 3, '#f97316'); blob(x, y + 60, 5, 7 + Math.sin(T * 19) * 2, '#fde047');
+    drawIsleExtras(x, y, T);
+  }
+  function drawIsleExtras(x, y, T) {
+    for (let n = 0; n < 14; n++) { // palme sulla spiaggia (il pontile resta libero)
+      const a = n * Math.PI / 7 + 0.1, px = x + Math.cos(a) * (ISLE_R - 8), py = y + Math.sin(a) * (ISLE_R - 8);
+      if (Math.abs(px - x) < 60 && py > y) continue;
+      blob(px + 8, py + 6, 20, 8, 'rgba(0,0,0,0.2)'); box(px - 3, py - 30, 7, 36, '#92400e');
+      const sway = Math.sin(T * 1.6 + n) * 3;
+      [[-18, -30], [18, -30], [-11, -42], [11, -42]].forEach(([dx, dy]) => blob(px + dx + sway, py + dy, 17, 7, '#15803d'));
+      blob(px + sway, py - 34, 9, 8, '#22c55e');
+    }
+    // pista da ballo luminosa
+    box(x - 244, y + 86, 108, 80, '#0b0b10');
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) box(x - 240 + i * 25, y + 90 + j * 24, 23, 22, ['#f472b6', '#38bdf8', '#facc15', '#a855f7'][(i + j + Math.floor(T * 3)) % 4]);
+    // campetto da calcio
+    box(x + 116, y + 86, 138, 88, '#f8fafc'); box(x + 119, y + 89, 132, 82, '#16a34a'); box(x + 184, y + 89, 2, 82, '#f8fafc');
+    blob(x + 185, y + 130, 14, 14, '#f8fafc'); blob(x + 185, y + 130, 12, 12, '#16a34a');
+    blob(x + 185 + Math.sin(T * 1.3) * 50, y + 130 + Math.sin(T * 2.1) * 30, 5, 5, '#fff');
+    // lanterne lungo il viale
+    for (let n = 0; n < 6; n++) [-32, 32].forEach((dx) => { const ly = y + 120 + n * 55; box(x + dx - 2, ly - 14, 4, 18, '#1f2937'); blob(x + dx, ly - 17, 11, 11, 'rgba(253,224,71,0.3)'); blob(x + dx, ly - 17, 5, 5, '#fde047'); });
+    // barche che dondolano al largo
+    [[-590, 40, '#ef4444'], [580, -140, '#facc15'], [210, 570, '#38bdf8']].forEach(([dx, dy, c], n) => { const bx = x + dx, by = y + dy + Math.sin(T * 1.5 + n * 2) * 4; blob(bx, by + 8, 40, 10, '#e0f2fe'); box(bx - 30, by - 4, 60, 12, '#78350f'); box(bx - 2, by - 46, 4, 42, '#451a03'); for (let k = 0; k < 5; k++) box(bx + 2, by - 44 + k * 7, 8 + k * 6, 7, k % 2 ? c : '#fff'); });
+    // fuochi d'artificio
+    for (let n = 0; n < 3; n++) {
+      const t = (T * 0.5 + n / 3) % 1, fx = x + [-260, 40, 290][n], fy = y + [-300, -360, -260][n];
+      ctx.save(); ctx.globalAlpha = 1 - t;
+      for (let k = 0; k < 14; k++) { const a = k * Math.PI / 7; box(fx + Math.cos(a) * t * 70 - 2, fy + Math.sin(a) * t * 70 + t * t * 30 - 2, 5, 5, ['#f472b6', '#fde047', '#67e8f9'][n]); }
+      ctx.restore();
+    }
   }
   function drawCity(c, n, T) {
-    const gx = GRID_X + c.ci * CELL, gy = GRID_Y + c.cj * CELL, size = CELL * 6;
+    const gx = GRID_X + c.ci * CELL, gy = GRID_Y + c.cj * CELL, size = CELL * 8;
     box(gx - 14, gy - 14, size + 28, size + 28, CITY_THEMES[n][0]);
-    box(gx + 2 * CELL, gy - 14, CELL, size + 28, '#374151'); box(gx - 14, gy + 2 * CELL, size + 28, CELL, '#374151');
-    for (let k = 8; k < size; k += 34) { box(gx + 2.5 * CELL - 2, gy + k, 4, 16, '#fde047'); box(gx + k, gy + 2.5 * CELL - 2, 16, 4, '#fde047'); }
+    [2, 5].forEach((n) => { box(gx + n * CELL, gy - 14, CELL, size + 28, '#374151'); box(gx - 14, gy + n * CELL, size + 28, CELL, '#374151'); });
+    for (let k = 8; k < size; k += 34) [2.5, 5.5].forEach((n) => { box(gx + n * CELL - 2, gy + k, 4, 16, '#fde047'); box(gx + k, gy + n * CELL - 2, 16, 4, '#fde047'); });
     for (let k = 6; k < CELL; k += 14) box(gx + 2 * CELL + k, gy + 3 * CELL + 6, 7, 22, '#f8fafc'); // strisce pedonali
-    [[2.5, 3.2, '#ef4444'], [2.3, 5.1, '#3b82f6'], [4.6, 2.3, '#facc15']].forEach(([i, j, col], k) => { // auto parcheggiate
+    [[2.5, 3.2, '#ef4444'], [2.3, 5.1, '#3b82f6'], [4.6, 2.3, '#facc15'], [5.5, 6.8, '#22c55e'], [5.3, 1.1, '#f97316']].forEach(([i, j, col], k) => { // auto parcheggiate
       const x = gx + i * CELL, y = gy + j * CELL, v = k === 2;
       box(x - (v ? 24 : 13), y - (v ? 13 : 24), v ? 48 : 26, v ? 26 : 48, '#0b0b10'); box(x - (v ? 22 : 11), y - (v ? 11 : 22), v ? 44 : 22, v ? 22 : 44, col); box(x - 8, y - 8, 16, 16, '#bae6fd');
     });
-    const fx0 = gx + 5.5 * CELL, fy0 = gy + CELL; // fontana in piazza
+    const fx0 = gx + 4 * CELL, fy0 = gy + 4 * CELL; // fontana in piazza
     blob(fx0, fy0, 30, 22, '#64748b'); blob(fx0, fy0, 24, 17, '#38bdf8');
     for (let k = 0; k < 8; k++) { const p = (T * 1.4 + k / 8) % 1; box(fx0 + Math.cos(k * 0.8) * p * 20, fy0 - Math.sin(p * Math.PI) * 26, 3, 3, '#e0f2fe'); }
     [[2.18, 1], [2.82, 1], [2.18, 4], [2.82, 4], [2.18, 5], [2.82, 5]].forEach(([i, j]) => { const x = gx + i * CELL, y = gy + j * CELL; box(x - 2, y - 30, 4, 32, '#111827'); blob(x, y - 32, 16, 16, 'rgba(253,224,71,0.25)'); blob(x, y - 32, 5, 5, '#fde047'); });
@@ -2618,7 +2670,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     if (storm) spawnFloat(t.x, t.y - 16, dmg, '#c084fc');
     else spawnDamage(t, dmg, crit, hadShield ? '#38bdf8' : '#fff', hadShield && t !== me);
     if (!storm) hitFx(t, crit, hadShield, from);
-    if (from && from !== t) { t.hitBy = from; t.hitTime = performance.now(); t.danceT = 0; t.danceAt = 0; }
+    if (from && from !== t) { t.hitBy = from; t.hitTime = performance.now(); t.boogie = 0; t.danceT = 0; t.danceAt = 0; }
     if (t === me) { cam.shake = 4; if (t.hp <= 0) { buildMode = false; edit = null; if (match?.br) send({ t: 'brElim', killer: from?.netCode || '', victim: myCode, x: me.x, y: me.y, loadout: (me.loadout || [0]).slice(0, 6), ammo: Array.from(me.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null), rarity: me.weaponRarity || {} }); } }
     if (t.hp > 0) return;
     if (BR) {
@@ -2666,7 +2718,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     });
     if (BR) { brAir(dt); if (BR.t < BR_BUS) { brBots(dt); return; } }
     zone.t += dt; zone.tick += dt;
-    if (zone.t % 16 >= 8) zone.r = Math.max(120, zone.r - (BR ? 78 : 42) * dt); // fasi più rapide: 8 s ferma, 8 s si stringe
+    if (zone.t % 16 >= 8) zone.r = Math.max(120, zone.r - (BR ? 72 : 42) * dt); // fasi più rapide: 8 s ferma, 8 s si stringe
     if (zone.tick >= 1) {
       zone.tick = 0;
       const stormTargets = match?.br ? (match.host ? living() : []) : match?.multi ? [me, ...bots.filter((e) => e.isBot && !e.isRemote)] : living();
@@ -2768,9 +2820,9 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
   };
   function drawTrajectory() {
     const kind = WEAPONS[player.slot]?.id;
-    if ((kind !== 'granata' && kind !== 'splash') || !(MOBILE || mouse.right) || edit || buildMode || !canUse() || !(player.ammo[player.slot] > 0)) return;
+    if (!['granata', 'splash', 'boogie'].includes(kind) || !(MOBILE || mouse.right) || edit || buildMode || !canUse() || !(player.ammo[player.slot] > 0)) return;
     const [tx, ty] = tossTarget(player, ...tossAim(kind, player));
-    const color = kind === 'granata' ? '#ef4444' : '#fb923c', rad = kind === 'granata' ? 85 : 70;
+    const color = kind === 'boogie' ? '#f472b6' : kind === 'granata' ? '#ef4444' : '#fb923c', rad = kind === 'granata' ? 85 : 70;
     ctx.save();
     ctx.globalAlpha = 0.18; ctx.fillStyle = color; ctx.beginPath(); ctx.arc(tx, ty, rad, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
@@ -2843,7 +2895,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       if ((e.burnTick += dt) < 0.5) return;
       e.burnTick = 0;
       if (!localOwner(e.burnBy)) return;
-      if (gameMode === 'zone') zoneHit(e, 5, false, e.burnBy); else { shooter = e.burnBy; shotKey = 0; applyDamage(e, 5); }
+      if (gameMode === 'zone') zoneHit(e, 3, false, e.burnBy); else { shooter = e.burnBy; shotKey = 0; applyDamage(e, 3); }
     });
     flames.forEach((f) => {
       for (const b of builds.near(f.x, f.y)) if (!(b.burn > 0) && distToRect(bounds(b), f.x, f.y) < 24) { b.burn = 3; b.burnTick = 0; b.burnBy = f.owner; }
@@ -2892,17 +2944,27 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     updateFire(dt);
     botGadgets(dt);
     living().forEach((e) => { if (e.boost > 0) e.boost -= dt; });
+    living().forEach((e) => { if (e.boogie > 0) { e.boogie = Math.max(0, e.boogie - dt); e.danceT = e.boogie; } });
     nades = nades.filter((n) => {
       if (n.dead) return false;
       n.k = Math.min(1, n.k + dt / n.dur);
       n.x = n.x0 + (n.tx - n.x0) * n.k; n.y = n.y0 + (n.ty - n.y0) * n.k;
       if (n.k < 1) return true;
+      if (n.kind === 'boogie') { // chi è vicino balla per 5 secondi, finché non subisce danni
+        living().forEach((e) => {
+          if (e.hp <= 0 || e.air > 0 || e.isRemote || e.netControlled || (n.from && (e === n.from || mates(e, n.from))) || Math.hypot(e.x - n.x, e.y - n.y) > 85) return;
+          e.boogie = e.danceT = 5; e.move = Math.floor(Math.random() * MOVES.length); e.drink = null; if (e === player) dance = -1;
+          spawnFloat(e.x, e.y - 34, 'BALLA!', '#f472b6', true);
+        });
+        ['#f472b6', '#38bdf8', '#facc15'].forEach((c) => spawnParticles(n.x, n.y, c, 14));
+        return false;
+      }
       if (n.kind === 'granata') {
         if ((n.fuse -= dt) > 0) return true;
         explode(n); if (heard(n)) SFX.razzo(); return false;
       }
       nades.forEach((q) => { if (q.kind === 'granata' && !q.dead && Math.hypot(q.x - n.x, q.y - n.y) < 80) { q.dead = true; spawnFloat(q.x, q.y - 16, 'SPENTA!', '#38bdf8', true); } });
-      living().forEach((e) => { if (Math.hypot(e.x - n.x, e.y - n.y) < 70) { e.boost = 5; spawnFloat(e.x, e.y - 30, 'SPLASH DI FUOCO!', '#fb923c', true);
+      living().forEach((e) => { if (Math.hypot(e.x - n.x, e.y - n.y) < 70) { e.boost = 3; spawnFloat(e.x, e.y - 30, 'SPLASH DI FUOCO!', '#fb923c', true);
         if (isFoe(e) || e.netControlled) return; // online ognuno cura i suoi
         const tot = Math.min(100, e.hp + 25) - e.hp, extra = Math.min(100 - e.shield, 25 - tot);
         e.hp += tot; e.shield += extra;
@@ -2944,7 +3006,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       const y = n.y - Math.sin(Math.PI * n.k) * 55;
       if (n.kind === 'granata' && n.k >= 1 && Math.floor(n.fuse * 10) % 2) oval(n.x, n.y, 16, 10, 'rgba(239,68,68,0.6)');
       oval(n.x, n.y + 6, 7, 3, 'rgba(0,0,0,0.35)');
-      ctx.save(); ctx.translate(n.x, y); ctx.rotate(n.k * 12); drawWeaponShape(n.kind === 'granata' ? 11 : 12, player.skin); ctx.restore();
+      ctx.save(); ctx.translate(n.x, y); ctx.rotate(n.k * 12); drawWeaponShape(n.kind === 'boogie' ? 19 : n.kind === 'granata' ? 11 : 12, player.skin); ctx.restore();
     });
     const t = performance.now();
     living().forEach((e) => {
@@ -3194,7 +3256,15 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     box(12, 330, 76, 22, '#1090f5'); box(14, 332, 72, 18, '#1650ee'); label('INDIETRO', 50, 345, 10, '#7fd4ff');
   }
 
-  const loading = () => performance.now() - loadStart < LOAD_MS;
+  const EXIT_MS = 1800;
+  let exitStart = -1e9, wasInGame = false;
+  const exiting = () => gameState === 'lobby' && performance.now() - exitStart < EXIT_MS;
+  const loading = () => performance.now() - loadStart < LOAD_MS || exiting();
+  // fa partire il caricamento appena si torna in lobby (dopo l'eventuale schermata dei risultati)
+  function checkExit() {
+    if (gameState !== 'lobby') wasInGame = true;
+    else if (wasInGame && !document.getElementById('brEnd')) { wasInGame = false; exitStart = performance.now(); mouse.down = false; }
+  }
   function startMatch() { series = { n: 0, dmg: 0, rp: P.rp, from: rankIdx(), y: scoreYou, e: scoreEnemy }; resetRound(); loadStart = performance.now(); }
 
   const JUMP_TIME = 0.45;
@@ -3205,7 +3275,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       x, y, r: isBot ? 11 : 12, angle: isBot ? Math.PI : 0,
       hp: 100, shield: 100, stamina: 100, dashTimer: 0, dashCd: 0,
       skin, isBot, slot: 1, jumpT: 0,
-      ammo: [Infinity, 5, 30, Infinity, 25, Infinity, Infinity, 0, 5, 3, 3, 6, 4, 0, 0, 0],
+      ammo: [Infinity, 5, 30, Infinity, 25, Infinity, Infinity, 0, 5, 3, 3, 6, 3, 0, 0, 0, 0, 0, 0, 0],
       fireCd: 0, reloadTimer: 0, hitFlash: 0, animT: 0, walking: false,
       aiState: 'approach', aiTimer: 0, aiStrafe: 1, buildCd: 0
     };
@@ -3527,7 +3597,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     BR = null; const wantBR = match ? !!match.br : royale && gameMode === 'zone';
     setArena(wantBR ? 2 : gameMode === 'zone'); drones = [];
     preMask.wall = [true, true, true]; preMask.cone = [true, true, true];
-    nades = []; splats = []; flames = []; builds.clear(); bullets = []; floats = []; particles = []; edit = null;
+    nades = []; splats = []; flames = []; if (player) player.boogie = player.danceT = 0; builds.clear(); bullets = []; floats = []; particles = []; edit = null;
     buildMode = false; buildTimer = 0; [player, bot, ...bots].forEach((e) => { if (e) e.drink = null; }); mouse.down = false; mouse.right = false; cam.zoom = 1; dance = -1;
     trainingRespawnTimer = 0; trainingDummyKills = 0;
     player = makeEntity(PLAYER_START_X, PLAYER_START_Y, SKINS[selectedSkinIdx], false);
@@ -4095,7 +4165,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
   function fireWeapon(ent) {
     const w = WEAPONS[ent.slot];
     if (ent.act) return; // il bot sta usando impulso o razzo
-    if ((BR && BR.t < 0) || ent.air > 0 || ent.hp <= 0 || (ent.fireCd > 0 && !(ent === me && w.id === 'rampino' && !ent.ride && findRocket(ent))) || ent.reloadTimer > 0 || (ent.isBot && (ent.buildT > 0 || ent.danceT > 0))) return;
+    if ((BR && BR.t < 0) || ent.air > 0 || ent.hp <= 0 || (ent.fireCd > 0 && !(ent === me && w.id === 'rampino' && !ent.ride && findRocket(ent))) || ent.reloadTimer > 0 || ent.boogie > 0 || (ent.isBot && (ent.buildT > 0 || ent.danceT > 0))) return;
     if (ent.isBot) {
       const t = performance.now();
       if (ent.heldSlot !== ent.slot) { ent.swapUntil = t + (ent.heldSlot === 3 ? 600 : 300); ent.heldSlot = ent.slot; }
@@ -4105,7 +4175,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     shotKey = 0;
     if (w.id === 'rampino' && ent.ride) { if (!ent.rideHeld) { dropRide(ent); ent.fireCd = 0.3; } return; }
     if (w.id === 'shock') { if (ent.ammo[ent.slot] > 0) { ent.ammo[ent.slot]--; ent.fireCd = w.rate; shockwave(ent); } return; }
-    if (w.id === 'granata' || w.id === 'splash') {
+    if (w.id === 'granata' || w.id === 'splash' || w.id === 'boogie') {
       if (ent !== player || !canUse() || !(ent.ammo[ent.slot] > 0)) return;
       ent.fireCd = w.rate; toss(w.id, player);
       if (--ent.ammo[ent.slot] <= 0 && BR) { ent.loadout = ent.loadout.filter((n) => n !== ent.slot); ent.slot = gunsOf(ent)[0] || 0; }
@@ -4206,7 +4276,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       ent.walking = false; return;
     }
     if (ent.isBot && !ent.isRemote && ent.boost > 0 && ent.prey) [dx, dy] = fireRun(ent, dx, dy);
-    const speed = (ent.dashTimer > 0 ? 360 : 160) * (ent.boost > 0 ? 1.55 : 1);
+    const speed = (ent.dashTimer > 0 ? 360 : 160) * (ent.boost > 0 ? 1.35 : 1);
     const sx = dx * speed * dt, sy = dy * speed * dt;
     if (sx) { if (!isBlocked(ent, ent.x + sx, ent.y)) ent.x += sx; else if (!sy) nudge(ent, sx, 0); }
     if (sy) { if (!isBlocked(ent, ent.x, ent.y + sy)) ent.y += sy; else if (!sx) nudge(ent, 0, sy); }
@@ -5458,6 +5528,14 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
   // ===== CARICAMENTO =====
   const TIPS = ['Edita e resetta in fretta per sorprendere il nemico.', 'Usa il pre-edit per piazzare muri già aperti.', 'Il cono sopra la testa ti protegge.'];
   function drawLoading() {
+    if (exiting()) {
+      const t = Math.min(1, (performance.now() - exitStart) / EXIT_MS);
+      drawLoadArt(loadIdx, t * 8);
+      box(24, 70, 300, 60, 'rgba(8,20,45,0.6)'); label('LOBBY', 40, 112, 30, '#fff', 'left', 270);
+      box(40, 306, 560, 8, 'rgba(255,255,255,0.2)'); box(40, 306, 560 * t, 8, '#22d3ee');
+      label(`RITORNO IN LOBBY... ${Math.floor(t * 100)}%`, 600, 334, 11, '#fff', 'right');
+      return;
+    }
     const t = (performance.now() - loadStart) / LOAD_MS;
     drawLoadArt(loadIdx, t * 8);
     box(24, 70, 300, 80, 'rgba(8,20,45,0.6)'); box(24, 274, 592, 24, 'rgba(8,20,45,0.6)');
@@ -5607,6 +5685,7 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
     else if (player.hp > 0) oval(player.x, player.y + 20, 14 - z * 0.2, 5 - z * 0.07, 'rgba(0,0,0,0.35)');
     if (player.hp <= 0) dance = -1;
     else if (player.air > 0) dance = -1;
+    else if (player.boogie > 0) drawDance(ctx, player.x, player.y, player.skin, 1.45, player.move ?? 2, player);
     else if (dance < 0) drawCharacter(ctx, player.x, player.y - z, player.skin, player.angle, player.animT, 1.45, player.hitFlash > 0, false, player);
     else { drawDance(ctx, player.x, player.y, player.skin, 1.45); label(DANCES[dance], player.x, player.y - 36, 9); }
 
@@ -5990,6 +6069,9 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     fiore: '...ww.....,..wXXw....,..wXXw....,ww.XX.ww..,wXXooooXXw,wXXooooXXw,ww.XX.ww..,..wXXw....,..wXXw....,...ww.....',
   };
   const GUNS = {
+    16: '....LLLLLLL,KKKGGGKKKKK,KKKGGGK....,.WWKK......,.WWW.......,.WW........',
+    17: '......LLLL.........,WWKKKKKKKKKKKKKKKKK,WWWKKGGGGKKKLLLLL..,WW..KKKKK...K.K....,....KKKKK..K...K...,.....KKK...........',
+    18: '...LLLLLLLLL...,KKKKGGGGGGGGGGG,WWKKKKKKKKKKK..,WWW.KK.WWWW....,WW..K..........',
     1: '..........LLLLLLLLLL,.....KKKKKGGGGGGGGGG,WWwwKKAAKKKKKKKKKKK.,WWWWWKKKKK.wwwww,WWW..KK..K.WWWWW,WW...KK',
     2: '.......KKKKK,........K.K,tt..TTTTTTTTTT,TTTTTAAAATTTTKKKKKKL,TTTtttttttttttGGG..L,tt...KK..KKK,.....KK...KKK,..........KKK',
     3: '..LL,.KKKK,..LL,.BBBB,BHBBBB,BHBBBB,LLLLLL,BBBBBB,.BBBB',
@@ -6016,6 +6098,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     const gear = GEAR[skin && skin.id] || defaultGear;
     const { a, b, shape } = i === 0 && pick && pick.shape ? pick : gear;
     if (i === 10) { box(-8, -6, 16, 12, '#7c3aed'); box(-6, -8, 12, 16, '#7c3aed'); box(-4, -4, 8, 8, '#c4b5fd'); box(-1, -1, 3, 3, '#fff'); return; } // shockwave: non ha uno sprite in GUNS
+    if (i === 19) { box(-8, -5, 16, 11, '#0b0b10'); box(-5, -8, 10, 17, '#0b0b10'); box(-7, -4, 14, 9, '#cbd5e1'); box(-4, -7, 8, 15, '#cbd5e1'); box(-4, -4, 4, 3, '#f472b6'); box(1, 0, 4, 3, '#38bdf8'); box(-4, 2, 3, 3, '#facc15'); box(-2, -11, 4, 3, '#db2777'); return; }
     if (i === 11) { box(-9, -6, 18, 18, '#052e16'); box(-11, -3, 22, 12, '#052e16'); box(-7, -5, 14, 16, '#15803d'); box(-9, -2, 18, 10, '#15803d'); box(-6, -2, 5, 7, '#4ade80'); box(-5, -11, 10, 5, '#9ca3af'); box(3, -10, 9, 3, '#e5e7eb'); box(9, -8, 3, 8, '#e5e7eb'); return; }
     if (i === 12) { box(-7, -4, 14, 12, '#ea580c'); box(-4, -8, 8, 4, '#fed7aa'); box(-2, -11, 4, 3, '#7c2d12'); box(-4, 0, 8, 5, '#fde047'); return; }
     if (i === 13) { box(-9, -5, 18, 11, '#f8fafc'); box(-3, -5, 6, 11, '#16a34a'); box(-9, -1, 18, 3, '#16a34a'); box(-7, -8, 14, 3, '#94a3b8'); return; }
@@ -6309,39 +6392,77 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   }
   function drawMiniMap() {
     if (gameState !== 'playing' || showMap) return;
-    const x = 478, y = 8, w = 148, h = 104, pad = 5;
+    const x = 478, y = 8, w = 148, h = 104;
+    const f = focus() || me;
+    const storm = zone && (BR || gameMode === 'zone') ? zone : null;
+    // BR: zoom sul giocatore (isola intera prima del lancio). Arena: tutto il campo.
+    const fit = Math.min(w / ARENA_W, h / ARENA_H);
+    const zoomed = BR && BR.t >= 0;
+    const k = zoomed ? fit * 3.4 : fit;
+    const cam = (pos, size, view) => size * k <= view ? (size * k - view) / 2 : clamp(pos * k - view / 2, 0, size * k - view);
+    const cx = cam(f.x, ARENA_W, w), cy = cam(f.y, ARENA_H, h);
+    const sx = (v) => v * k - cx, sy = (v) => v * k - cy;
+    const dot = (px, py, r, color) => { ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = '#0f172a'; ctx.stroke(); };
+    // obiettivi: se fuori inquadratura restano agganciati al bordo
+    const pin = (p, r, color) => dot(clamp(sx(p.x), 5, w - 5), clamp(sy(p.y), 5, h - 5), r, color);
+
     ctx.save();
-    box(x - 2, y - 2, w + 4, h + 4, 'rgba(3,12,30,0.82)');
-    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.5; ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
-    ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-    const k = Math.min((w - pad * 2) / ARENA_W, (h - pad * 2) / ARENA_H);
-    const ox = x + (w - ARENA_W * k) / 2, oy = y + (h - ARENA_H * k) / 2;
-    ctx.fillStyle = BR ? '#0c4a6e' : '#14532d'; ctx.fillRect(x, y, w, h);
-    ctx.save(); ctx.translate(ox, oy);
+    ctx.translate(x, y);
+    ctx.beginPath(); ctx.roundRect(0, 0, w, h, 8);
+    ctx.save(); ctx.clip();
+    ctx.fillStyle = BR ? '#0369a1' : '#166534'; ctx.fillRect(0, 0, w, h);
+    ctx.save(); ctx.translate(-cx, -cy);
     if (BR) paintIsland(k, ctx);
-    else {
-      ctx.fillStyle = '#166534'; ctx.fillRect(0, 0, ARENA_W * k, ARENA_H * k);
-      ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
-      for (let gx = 0; gx <= ARENA_W; gx += TILE * 4) { ctx.beginPath(); ctx.moveTo(gx * k, 0); ctx.lineTo(gx * k, ARENA_H * k); ctx.stroke(); }
-      for (let gy = 0; gy <= ARENA_H; gy += TILE * 4) { ctx.beginPath(); ctx.moveTo(0, gy * k); ctx.lineTo(ARENA_W * k, gy * k); ctx.stroke(); }
-      builds.forEach((piece) => { const r = bounds(piece); ctx.fillStyle = '#94a3b8'; ctx.fillRect(r.x * k, r.y * k, r.w * k, r.h * k); });
+    builds.forEach((piece) => { const r = bounds(piece); ctx.fillStyle = '#7c2d12'; ctx.fillRect(r.x * k, r.y * k, Math.max(1.5, r.w * k), Math.max(1.5, r.h * k)); });
+    if (storm) {
+      ctx.fillStyle = 'rgba(126,34,206,0.5)'; ctx.beginPath(); ctx.rect(0, 0, ARENA_W * k, ARENA_H * k); ctx.arc(storm.x * k, storm.y * k, Math.max(1, storm.r * k), 0, Math.PI * 2, true); ctx.fill('evenodd');
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(storm.x * k, storm.y * k, Math.max(1, storm.r * k), 0, Math.PI * 2); ctx.stroke();
     }
-    if (BR && zone) {
-      ctx.fillStyle = 'rgba(124,58,237,0.38)'; ctx.beginPath(); ctx.rect(0, 0, ARENA_W * k, ARENA_H * k); ctx.arc(zone.x * k, zone.y * k, Math.max(1, zone.r * k), 0, Math.PI * 2, true); ctx.fill('evenodd');
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(zone.x * k, zone.y * k, zone.r * k, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+
+    bots.filter((b) => b.hp > 0 && b !== f && !(BR && mates(b, me))).forEach((b) => dot(sx(b.x), sy(b.y), 2.5, '#f43f5e'));
+    // fuori dalla zona sicura: linea tratteggiata verso il punto sicuro più vicino
+    const d = storm ? Math.hypot(f.x - storm.x, f.y - storm.y) : 0;
+    const out = storm && d > storm.r;
+    if (out) {
+      const t = storm.r / d;
+      ctx.setLineDash([4, 3]); ctx.strokeStyle = '#fde047'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(sx(f.x), sy(f.y)); ctx.lineTo(sx(storm.x + (f.x - storm.x) * t), sy(storm.y + (f.y - storm.y) * t)); ctx.stroke();
+      ctx.setLineDash([]);
     }
     if (BR) {
-      (BR.vans || []).forEach((v) => { box(v.x * k - 2, v.y * k - 2, 4, 4, '#38bdf8'); });
-      (BR.cards || []).filter((c) => !c.by && (c.who === me || mates(c.who, me))).forEach((c) => { box(c.x * k - 1, c.y * k - 1, 3, 3, '#22d3ee'); });
-      if (BR.airdrop && !BR.airdrop.opened) { ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(BR.airdrop.x * k, BR.airdrop.y * k, 3, 0, Math.PI * 2); ctx.fill(); }
+      (BR.vans || []).forEach((v) => pin(v, 2.5, '#2563eb'));
+      (BR.cards || []).filter((c) => !c.by && (c.who === me || mates(c.who, me))).forEach((c) => pin(c, 3, '#22d3ee'));
+      if (BR.airdrop && !BR.airdrop.opened) pin(BR.airdrop, 4, '#facc15');
+      bots.filter((b) => b.hp > 0 && b !== f && mates(b, me)).forEach((b) => pin(b, 3, '#38bdf8'));
     }
-    bots.filter((b) => b.hp > 0).forEach((b) => { ctx.fillStyle = BR && mates(b, me) ? '#38bdf8' : '#fb7185'; ctx.beginPath(); ctx.arc(b.x * k, b.y * k, 2, 0, Math.PI * 2); ctx.fill(); });
-    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(me.x * k, me.y * k, 3, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1; ctx.stroke();
+    // giocatore: freccia che indica dove guarda
+    ctx.save(); ctx.translate(sx(f.x), sy(f.y)); ctx.rotate(f.angle || 0);
+    ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-5, 5); ctx.lineTo(-2, 0); ctx.lineTo(-5, -5); ctx.closePath();
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5; ctx.fill(); ctx.stroke();
     ctx.restore();
+    if (out) { ctx.fillStyle = 'rgba(88,28,135,0.9)'; ctx.fillRect(0, h - 13, w, 13); }
     ctx.restore();
-    label(BR?.mapName ? `MINIMAP · ${BR.mapName}` : 'MINIMAP', x + 5, y + h - 4, 6, '#e0f2fe', 'left');
+
+    ctx.beginPath(); ctx.roundRect(0, 0, w, h, 8);
+    ctx.strokeStyle = out ? '#c084fc' : '#e0f2fe'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+    if (out) label(`TEMPESTA! Zona a ${Math.ceil((d - storm.r) / TILE)} caselle`, x + w / 2, y + h - 4, 7, '#fde047');
+  }
+  function drawScope() {
+    if (!isAiming() || player.slot !== 9 || showMap) return;
+    const mx = mouse.x, my = mouse.y;
+    ctx.save();
+    ctx.fillStyle = 'rgba(2,6,23,0.45)'; ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.arc(mx, my, 70, 0, Math.PI * 2, true); ctx.fill('evenodd');
+    ctx.strokeStyle = '#0b0b10'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(mx, my, 70, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 1; ctx.beginPath();
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([a, b]) => { ctx.moveTo(mx + a * 6, my + b * 6); ctx.lineTo(mx + a * 68, my + b * 68); });
+    ctx.stroke();
+    ctx.fillStyle = '#ef4444'; ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
+    ctx.restore();
   }
   function drawHUD() {
+    drawScope();
     drawVitals();
     drawFx();
     if (BR && !showMap) drawMateArrows();
@@ -6731,7 +6852,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   const validMask = (k) => Array.isArray(k) && k.length === 3;
 
   function onMatchMessage(m, code = match?.code) {
-    if (m.t === 'toss') { addNade(m.k === 'splash' ? 'splash' : 'granata', num(m.x0, 0, ARENA_W), num(m.y0, 0, ARENA_H), num(m.x, 0, ARENA_W), num(m.y, 0, ARENA_H), bots.find((b) => b.netCode === code) || (match?.br || match?.multi ? undefined : bot), true); return; }
+    if (m.t === 'toss') { addNade(['splash', 'boogie'].includes(m.k) ? m.k : 'granata', num(m.x0, 0, ARENA_W), num(m.y0, 0, ARENA_H), num(m.x, 0, ARENA_W), num(m.y, 0, ARENA_H), bots.find((b) => b.netCode === code) || (match?.br || match?.multi ? undefined : bot), true); return; }
     if (m.t === 'ping') { const q = bots.find((b) => b.netCode === code); if (q) q.ping = { x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H) }; return; }
     if (match?.br) {
       const remote = bots.find((entry) => entry.isRemote && entry.netCode === code);
@@ -7807,7 +7928,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     layer.addEventListener('pointerdown', (e) => {
       T.menu = null;
       if (document.activeElement === field) field.blur();
-      if (gameState !== 'lobby' && loading()) return;
+      if (loading() && (gameState !== 'lobby' || exiting())) return;
       if (wheelOpen()) { T.wheelId = e.pointerId; point(e); return; }
       if (isMenu()) { T.menu = { id: e.pointerId, y: point(e).y, row: scrollRow }; return; }
       const p = toCanvas(e);
@@ -8182,7 +8303,8 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       if (MOBILE) touchTick(now);
       if (document.pointerLockElement && gameState === 'lobby') document.exitPointerLock();
       fxTick();
-      if (gameState !== 'lobby' && loading()) { drawLoading(); return; }
+      checkExit();
+      if (loading() && (gameState !== 'lobby' || exiting())) { drawLoading(); return; }
     if (gameState === 'lobby') {
       player.animT += dt * 3;
       ctx.clearRect(0, 0, W, H); drawLobby();
@@ -8232,17 +8354,21 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       for (let i = particles.length - 1; i >= 0; i--) { particles[i].x += particles[i].vx * dt; particles[i].y += particles[i].vy * dt; particles[i].life -= dt; if (particles[i].life <= 0) particles.splice(i, 1); }
       for (const b of builds.values()) if (b.hitFlash > 0) b.hitFlash -= dt;
       const aim = isAiming();
-      cam.zoom += ((BR && focus().air > 0 ? 0.62 : aim ? AIM_ZOOM : 1) - cam.zoom) * Math.min(1, dt * 9);
+      cam.zoom += ((BR && focus().air > 0 ? 0.62 : aim ? (player.slot === 9 ? 0.55 : AIM_ZOOM) : 1) - cam.zoom) * Math.min(1, dt * 9);
       const viewW = W / cam.zoom, viewH = H / cam.zoom, follow = aim ? 0.08 : 0.14;
-      const tx = focus().x - viewW / 2 + (aim ? Math.cos(player.angle) * 70 : 0);
-      const ty = focus().y - viewH / 2 + (aim ? Math.sin(player.angle) * 45 : 0);
+      const tx = focus().x - viewW / 2 + (aim ? Math.cos(player.angle) * (player.slot === 9 ? 270 : 70) : 0);
+      const ty = focus().y - viewH / 2 + (aim ? Math.sin(player.angle) * (player.slot === 9 ? 160 : 45) : 0);
       cam.x += (Math.max(0, Math.min(ARENA_W - viewW, tx)) - cam.x) * follow;
       cam.y += (Math.max(0, Math.min(ARENA_H - viewH, ty)) - cam.y) * follow;
       if (cam.shake > 0) cam.shake = Math.max(0, cam.shake - dt * 20);
       drones = drones.filter((d) => (d.t += dt) < 2.6);
-      ctx.clearRect(0, 0, W, H); drawArena(); if (gameMode === 'zone') drawZone(); else drawGadgets();
+      ctx.clearRect(0, 0, W, H);
+      let drawFault = null; // se il mondo va in errore, HUD e minimappa restano visibili
+      try { drawArena(); if (gameMode === 'zone') drawZone(); else drawGadgets(); }
+      catch (e) { drawFault = e; for (let i = 0; i < 20; i++) ctx.restore(); console.error(e); }
       if (SET.light) { const v = ctx.createRadialGradient(W / 2, H / 2, 130, W / 2, H / 2, 390); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,20,0.45)'); box(0, 0, W, H, v); }
       drawHUD(); drawCombo(); drawStats(); drawTutorial(); drawMap();
+      if (drawFault) label(`ERRORE: ${drawFault.message} ${(String(drawFault.stack).match(/\d+:\d+/) || [''])[0]}`, W / 2, 46, 8, '#fecaca', 'center', 620);
       if (paused) drawPause();
     }
     if (wheelOpen() && canDance()) { mouse.down = false; drawWheel(); }
@@ -8264,6 +8390,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
           textCtx.textAlign = 'center';
           textCtx.fillStyle = '#fff';
           textCtx.fillText('SAFE ZONE IN RIPRESA…', W / 2, 28);
+          textCtx.fillText(`${error.message} ${(String(error.stack).match(/\d+:\d+/) || [''])[0]}`, W / 2, 44, 620);
         } catch (_) {}
       }
     } finally {
