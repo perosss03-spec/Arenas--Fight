@@ -2795,18 +2795,26 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (trainingMode || (BR && BR.t < 0) || (match?.online && !match.br && !match.multi) || (gameMode !== 'zone' && difficulty === 'no-bot')) return;
     living().forEach((b) => {
       if (!b.isBot || b.isRemote || b.netControlled || b.air > 0 || b.bus) return;
-      const g = b.gad || (b.gad = { n: BR || b.loadout?.includes(11) ? 2 : 0, s: BR || b.loadout?.includes(12) ? 2 : 0, cd: rnd(3, 7) });
+      const g = b.gad || (b.gad = { n: BR || b.loadout?.includes(11) ? 2 : 0, s: BR || b.loadout?.includes(12) ? 2 : 0, cd: rnd(3, 7), splashCd: 0 });
+      // Le Splash dei bot hanno una breve pausa dedicata, così non vengono lanciate a raffica.
+      if (g.splashCd > 0) g.splashCd = Math.max(0, g.splashCd - dt);
       const danger = nades.find((n) => n.kind === 'granata' && !n.dead && n.from !== b && !mates(n.from || b, b) && Math.hypot(n.tx - b.x, n.ty - b.y) < 85);
       if (danger && !(danger.seen || (danger.seen = new Set())).has(b)) {
         danger.seen.add(b);
-        if (g.s > 0 && Math.random() < 0.6) { g.s--; toss('splash', b, danger.tx, danger.ty); return; }
+        if (g.s > 0 && g.splashCd <= 0 && Math.random() < 0.6) {
+          g.s--; g.splashCd = rnd(1.5, 2.1); g.cd = Math.max(g.cd, rnd(1.4, 2.0));
+          toss('splash', b, danger.tx, danger.ty); return;
+        }
       }
       if ((g.cd -= dt) > 0) return;
-      g.cd = rnd(4, 9);
       const t = nearest(b), d = t ? dist(b, t) : 1e9;
       const boxed = t && d < 420 && Array.from(builds.near(t.x, t.y)).some((q) => distToRect(bounds(q), t.x, t.y) < CELL);
-      if (g.s > 0 && !(b.boost > 0) && (boxed || d < 220 || b.hp < 60)) { g.s--; b.prey = t; b.ran = false; toss('splash', b, b.x, b.y); }
-      else if (d > 100 && d < 320 && g.n > 0) { g.n--; toss('granata', b, t.x, t.y); }
+      if (g.s > 0 && g.splashCd <= 0 && !(b.boost > 0) && (boxed || d < 220 || b.hp < 60)) {
+        g.s--; g.splashCd = rnd(1.5, 2.1); g.cd = rnd(5.5, 9.5);
+        b.prey = t; b.ran = false; toss('splash', b, b.x, b.y);
+      }
+      else if (d > 100 && d < 320 && g.n > 0) { g.n--; g.cd = rnd(4, 9); toss('granata', b, t.x, t.y); }
+      else g.cd = rnd(4, 9);
     });
   }
   let soundAt = 0;
