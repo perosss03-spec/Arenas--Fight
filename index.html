@@ -251,58 +251,109 @@ const FIREBASE = {
   databaseURL: 'https://arenas-fight-default-rtdb.europe-west1.firebasedatabase.app',
 };
 (() => {
-  const ACC = 'pfn_account', APPLY = 'pfn_apply';
+  const ACC = 'pfn_account', APPLY = 'pfn_apply', SYNC_BASE = 'pfn_sync_base_v2', SYNC_VERS = 'pfn_sync_versions_v2';
   const ERRORS = { EMAIL_EXISTS: 'Nome già preso', INVALID_LOGIN_CREDENTIALS: 'Nome o password sbagliati', 'Failed to fetch': 'Connessione assente, riprova', TOO_MANY_ATTEMPTS_TRY_LATER: 'Troppi tentativi, riprova più tardi' };
   const read = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('pixel_fn')).map((k) => [k, localStorage.getItem(k)]));
   // i salvataggi scaricati si scrivono prima che parta il gioco
   try {
     const d = JSON.parse(sessionStorage.getItem(APPLY));
-    if (d) { Object.keys(read()).forEach((k) => localStorage.removeItem(k)); Object.entries(d).forEach(([k, v]) => localStorage.setItem(k, v)); }
+    if (d) { Object.keys(read()).forEach((k) => localStorage.removeItem(k)); Object.entries(d).forEach(([k, v]) => { if (typeof v === 'string') localStorage.setItem(k, v); }); }
     sessionStorage.removeItem(APPLY);
   } catch (_) {}
-  let acc = null, token = '', expires = 0, ready = false, last = '';
+  let acc = null, token = '', expires = 0, ready = false, last = '', syncPromise = null;
   try { acc = JSON.parse(localStorage.getItem(ACC)); } catch (_) {}
   const store = () => localStorage.setItem(ACC, JSON.stringify(acc));
+  const parseStore = (key, fallback = {}) => { try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v && typeof v === 'object' && !Array.isArray(v) ? v : fallback; } catch (_) { return fallback; } };
+  const same = (a, b) => { const clean = (o) => Object.fromEntries(Object.keys(o || {}).sort().map((k) => [k, o[k]])); return JSON.stringify(clean(a)) === JSON.stringify(clean(b)); };
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   async function post(url, body) {
     const r = await fetch(url + '?key=' + FIREBASE.apiKey, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error?.message || 'ERRORE');
     return j;
   }
-  async function db(options) {
+  async function db(options = {}, withEtag = false) {
     if (Date.now() > expires) {
       const j = await post('https://securetoken.googleapis.com/v1/token', { grant_type: 'refresh_token', refresh_token: acc.refresh });
       token = j.id_token; acc.refresh = j.refresh_token; expires = Date.now() + 3000000; store();
     }
-    const r = await fetch(`${FIREBASE.databaseURL.replace(/\/$/, '')}/users/${acc.uid}.json?auth=${token}`, options);
-    if (!r.ok) throw new Error('Database non raggiungibile');
-    return r.json();
-  }
-  async function push() {
-    const d = JSON.stringify(read());
-    if (d === last) return;
-    const t = Date.now();
-    await db({ method: 'PUT', body: JSON.stringify({ t, d }), keepalive: true });
-    last = d; acc.t = t; store();
+    const headers = { ...(options.headers || {}) };
+    if (withEtag) headers['X-Firebase-ETag'] = 'true';
+    const r = await fetch(`${FIREBASE.databaseURL.replace(/\/$/, '')}/users/${acc.uid}.json?auth=${token}`, { ...options, headers });
+    if (!r.ok) { const err = new Error(r.status === 412 ? 'CONFLICT' : 'Database non raggiungibile'); err.status = r.status; throw err; }
+    const data = await r.json();
+    return withEtag ? { data, etag: r.headers.get('ETag') } : data;
   }
   function apply(d) { sessionStorage.setItem(APPLY, d); location.reload(); }
-  // se un altro dispositivo ha salvato dopo di noi, prende i suoi dati
+  // Unisce le modifiche per singola chiave. ETag/If-Match evita che due dispositivi
+  // scrivano sopra una versione aggiornata tra la lettura e il salvataggio.
   async function sync() {
-    ready = false;
-    const c = await db();
-    if (c && c.t !== acc.t) { acc.t = c.t; store(); return apply(c.d); }
-    ready = true; await push();
+    if (!acc) return;
+    if (syncPromise) return syncPromise;
+    syncPromise = (async () => {
+      ready = false;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { data: remote, etag } = await db({ method: 'GET' }, true);
+        let remoteData = {};
+        try { remoteData = remote?.d ? JSON.parse(remote.d) : {}; } catch (_) { remoteData = {}; }
+        if (!remoteData || typeof remoteData !== 'object' || Array.isArray(remoteData)) remoteData = {};
+        const localData = read();
+        const base = parseStore(SYNC_BASE, {});
+        const localVersions = parseStore(SYNC_VERS, {});
+        const remoteVersions = remote?.v && typeof remote.v === 'object' ? remote.v : {};
+        const keys = new Set([...Object.keys(base), ...Object.keys(localData), ...Object.keys(remoteData)]);
+        const merged = {}, versions = {};
+        for (const key of keys) {
+          const before = own(base, key) ? base[key] : null;
+          const local = own(localData, key) ? localData[key] : null;
+          const cloud = own(remoteData, key) ? remoteData[key] : null;
+          const localChanged = local !== before;
+          const remoteChanged = cloud !== before;
+          let chosen = cloud, version = Number(remoteVersions[key]) || Number(remote?.t || 0) * 1000;
+          if (localChanged && !remoteChanged) {
+            chosen = local; version = Date.now() * 1000 + Math.floor(Math.random() * 900);
+          } else if (localChanged && remoteChanged) {
+            const localVersion = Date.now() * 1000 + 500;
+            const remoteVersion = Number(remoteVersions[key]) || Number(remote?.t || 0) * 1000;
+            if (localVersion >= remoteVersion) { chosen = local; version = localVersion; }
+            else { chosen = cloud; version = remoteVersion; }
+          } else if (!localChanged && !remoteChanged) {
+            chosen = cloud; version = Number(remoteVersions[key]) || version;
+          }
+          if (chosen !== null && chosen !== undefined) merged[key] = chosen;
+          versions[key] = Math.max(0, Math.round(version || 0));
+        }
+        const t = Date.now();
+        const headers = etag ? { 'If-Match': etag } : {};
+        try {
+          await db({ method: 'PUT', headers, body: JSON.stringify({ t, d: JSON.stringify(merged), v: versions }) });
+        } catch (err) {
+          if (err.status === 412 && attempt < 5) continue;
+          throw err;
+        }
+        localStorage.setItem(SYNC_BASE, JSON.stringify({ ...merged, ...Object.fromEntries([...keys].filter((k) => !own(merged, k)).map((k) => [k, null])) }));
+        localStorage.setItem(SYNC_VERS, JSON.stringify(versions));
+        acc.t = t; store(); last = JSON.stringify(merged); ready = true;
+        const normalizedLocal = read();
+        if (!same(normalizedLocal, merged)) return apply(JSON.stringify(merged));
+        return;
+      }
+      throw new Error('CONFLITTO DI SALVATAGGIO: riprova');
+    })();
+    try { return await syncPromise; }
+    finally { syncPromise = null; }
   }
+  async function push() { return sync(); }
   async function enter(isNew, name, password) {
     const j = await post('https://identitytoolkit.googleapis.com/v1/accounts:' + (isNew ? 'signUp' : 'signInWithPassword'),
       { email: name + '@boxfight.example.com', password, returnSecureToken: true });
     acc = { name, uid: j.localId, refresh: j.refreshToken, t: 0 };
     token = j.idToken; expires = Date.now() + 3000000; last = ''; store();
-    if (isNew) localStorage.setItem('pixel_fn_tutorial', 'todo'); // account nuovo: tutorial obbligatorio
+    if (isNew) { localStorage.removeItem(SYNC_BASE); localStorage.removeItem(SYNC_VERS); localStorage.setItem('pixel_fn_tutorial', 'todo'); } // account nuovo: tutorial obbligatorio
     await sync();
   }
   if (acc) sync().catch(() => {});
-  setInterval(() => { if (acc) (ready ? push() : sync()).catch(() => {}); }, 10000);
+  setInterval(() => { if (acc) sync().catch(() => {}); }, 10000);
   document.addEventListener('visibilitychange', () => {
     if (!acc) return;
     if (document.hidden) { if (ready) push().catch(() => {}); } else sync().catch(() => {});
@@ -361,7 +412,7 @@ const FIREBASE = {
       $('out').onclick = async () => {
         say('Salvo...');
         try { await (ready ? push() : sync()); } catch (_) { return say('Non riesco a salvare, riprova', true); }
-        acc = null; localStorage.removeItem(ACC); apply('{}');
+        acc = null; localStorage.removeItem(ACC); localStorage.removeItem(SYNC_BASE); localStorage.removeItem(SYNC_VERS); apply('{}');
       };
       return;
     }
@@ -1124,8 +1175,11 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     { key: '', id: 'shock', name: 'SHOCKWAVE', dmg: 0, rate: 1.2, range: 0, speed: 0, spread: 0, pellets: 1, mag: 3, reload: 0, bg: '#7c3aed', accent: '#3b0764' },
     { key: '', id: 'granata', name: 'GRANATE', dmg: 0, rate: 0.8, range: 0, speed: 0, spread: 0, pellets: 1, mag: 3, reload: 0, bg: '#16a34a', accent: '#14532d' },
     { key: '', id: 'splash', name: 'SPLASH', dmg: 0, rate: 0.8, range: 0, speed: 0, spread: 0, pellets: 1, mag: 2, reload: 0, bg: '#f97316', accent: '#9a3412' },
+    { key: '', id: 'bende', name: 'BENDAGGI', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 5, reload: 0, time: 2, healthHeal: 20, bg: '#f8fafc', accent: '#16a34a' },
+    { key: '', id: 'bigshield', name: 'POZIONE SCUDO', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 2, reload: 0, time: 3.2, heal: 50, bg: '#38bdf8', accent: '#1d4ed8' },
+    { key: '', id: 'slurp', name: 'SUCCO SLURP', dmg: 0, rate: 0.85, range: 0, speed: 0, spread: 0, pellets: 1, mag: 4, reload: 0, time: 2.2, heal: 25, healthHeal: 25, bg: '#a855f7', accent: '#581c87' },
   ];
-  const CHARGE_TIME = 1.2, STACK = { 3: { n: 2, max: 6 }, 7: { n: 1, max: 3 }, 11: { n: 3, max: 6 }, 12: { n: 2, max: 4 } };
+  const CHARGE_TIME = 1.2, STACK = { 3: { n: 2, max: 6 }, 7: { n: 1, max: 3 }, 11: { n: 3, max: 6 }, 12: { n: 2, max: 4 }, 13: { n: 3, max: 6 }, 14: { n: 1, max: 2 }, 15: { n: 2, max: 4 } };
   const drinkTime = (s) => WEAPONS[s]?.time || DRINK_TIME;
 
   // =========================================================
@@ -1205,7 +1259,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   const living = () => (gameMode === 'zone' ? [me, ...bots] : baseEntities()).filter((e) => e && e.hp > 0);
   const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
   const nearest = (e) => living().filter((o) => o !== e && !mates(o, e) && !(o.air > 0)).sort((p, q) => dist(e, p) - dist(e, q))[0];
-  const focus = () => gameMode === 'zone' && me && me.hp <= 0 ? (spec && spec.hp > 0 ? spec : (spec = living()[0] || me)) : player;
+  const focus = () => gameMode === 'zone' && me && me.hp <= 0 ? (spec && spec.hp > 0 ? spec : (spec = living().find((e) => mates(e, me)) || living()[0] || me)) : player;
   const spectate = (step) => { const l = living(); spec = l[(l.indexOf(focus()) + step + l.length) % l.length]; };
 
   function setArena(big) {
@@ -1389,8 +1443,11 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   function brSetup() {
     brPlayerCount = match?.br ? clamp(Math.round(match.brCount || 20), 18, 30) : Math.floor(rnd(25, 31));
     builds.clear(); rockets = []; spec = null; showMap = false; me = player; me.mats = 0;
+    const seed = Number(match?.brSeed) || Math.floor(Math.random() * 0x7fffffff);
+    const mapRotation = seed % 4;
+    const rotateMapPoint = (fx, fy) => { let x = fx - 0.5, y = fy - 0.5; for (let n = 0; n < mapRotation; n++) [x, y] = [-y, x]; return [x + 0.5, y + 0.5]; };
     const cities = [['PORTO GHIACCIO', 0.26, 0.27], ['DUNE CITY', 0.74, 0.26], ['CENTRO CITTÀ', 0.5, 0.5], ['BORGO BOSCO', 0.28, 0.73], ['FABBRICA', 0.72, 0.73]]
-      .map(([name, fx, fy]) => ({ name, ci: Math.round(fx * GRID_COLS) - 3, cj: Math.round(fy * GRID_ROWS) - 3 }))
+      .map(([name, fx, fy]) => { const [rx, ry] = rotateMapPoint(fx, fy); return { name, ci: Math.round(rx * GRID_COLS) - 3, cj: Math.round(ry * GRID_ROWS) - 3 }; })
       .map((c) => ({ ...c, x: GRID_X + (c.ci + 3) * CELL, y: GRID_Y + (c.cj + 3) * CELL, r: CELL * 3.3 }));
     const chests = [], trees = [];
     const wall = (dir, i, j, mask) => builds.set(buildKey({ type: 'wall', dir, i, j }), { type: 'wall', dir, i, j, mask, hp: 150, maxHp: 150, owner: 'map', hitFlash: 0 });
@@ -1419,7 +1476,8 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       const spot = freeSpot(h.i, h.j); if (!spot) return; h.i = spot.i; h.j = spot.j;
       houses.push(h); buildHouse(h); addHouseLoot(h, 3);
     });
-    const beaches = [['LIDO SOLE', -1.15], ['BAIA CORALLO', 0.38], ['SPIAGGIA AZZURRA', 2.75]].map(([name, a]) => {
+    const beaches = [['LIDO SOLE', -1.15], ['BAIA CORALLO', 0.38], ['SPIAGGIA AZZURRA', 2.75]].map(([name, baseAngle]) => {
+      const a = baseAngle + mapRotation * Math.PI / 2;
       const mid = coast(a, 0.78);
       [-0.055, 0.055].forEach((d, n) => {
         const p = coast(a + d, 0.79), h = { i: Math.round((p.x - GRID_X) / CELL) - 1, j: Math.round((p.y - GRID_Y) / CELL) - 1, n: n + 1, a: 1, single: true };
@@ -1456,11 +1514,11 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     };
     // Punti di interesse aggiuntivi, con loot concentrato e identità visiva.
     const landmarks = [
-      { name: 'TORRE RADIO', x: ARENA_W * 0.50, y: ARENA_H * 0.12, type: 'tower' },
-      { name: 'BAITA DEL LAGO', x: ARENA_W * 0.12, y: ARENA_H * 0.48, type: 'lake' },
-      { name: 'STAZIONE PIXEL', x: ARENA_W * 0.88, y: ARENA_H * 0.49, type: 'station' },
-      { name: 'BUNKER 07', x: ARENA_W * 0.50, y: ARENA_H * 0.88, type: 'bunker' }
-    ];
+      { name: 'TORRE RADIO', fx: 0.50, fy: 0.12, type: 'tower' },
+      { name: 'BAITA DEL LAGO', fx: 0.12, fy: 0.48, type: 'lake' },
+      { name: 'STAZIONE PIXEL', fx: 0.88, fy: 0.49, type: 'station' },
+      { name: 'BUNKER 07', fx: 0.50, fy: 0.88, type: 'bunker' }
+    ].map((p) => { const [fx, fy] = rotateMapPoint(p.fx, p.fy); return { ...p, x: ARENA_W * fx, y: ARENA_H * fy }; });
     landmarks.forEach((p) => { for (let i = 0; i < 3; i++) chests.push({ x: p.x + rnd(-85, 85), y: p.y + rnd(-75, 75), landmark: p.name }); });
     // Casse sparse aggiuntive per evitare zone vuote lontano dai centri abitati.
     for (let n = 0; n < 55; n++) chests.push(free());
@@ -1474,8 +1532,8 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     const side = Math.random() < 0.5 ? 1 : -1, y0 = rnd(0.25, 0.75) * ARENA_H;
     const decor = Array.from({ length: 1500 }, (_, n) => ({ ...free(), k: n % 4 }));
     const isle = { x: ARENA_W * 0.5, y: ARENA_H * 0.82 };
-    const seed = Number(match?.brSeed) || Math.floor(Math.random() * 0x7fffffff);
-    BR = { t: match?.br ? -5 : -16, seed, cities, landmarks, chests, trees, houses, loot: [], decor, isle, beaches,
+    brLootSeq = 0; brWorldSeq = 0;
+    BR = { t: match?.br ? -5 : -16, seed, mapRotation, mapName: ['ISOLA CLASSICA', 'ISOLA GIRATA', 'ISOLA CAPOVOLTA', 'ISOLA RUOTATA'][mapRotation], cities, landmarks, chests, trees, houses, loot: [], decor, isle, beaches,
       nextAirdropAt: BR_BUS + 34 + (seed % 13), airdrop: null,
       nextEventAt: BR_BUS + 58 + (seed % 17), event: null,
       xp0: Math.floor(P.xp || 0),
@@ -1518,7 +1576,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     });
     zone = { x: ARENA_W * rnd(0.35, 0.65), y: ARENA_H * rnd(0.35, 0.65), r: Math.hypot(ARENA_W, ARENA_H) * 0.6, t: 0, tick: 0 };
   }
-  const BR_LOOT_POOL = [1, 1, 2, 2, 4, 4, 3, 3, 3, 7, 7, 8, 8, 9, 5, 5, 6, 6, 10, 10, 10, 11, 11, 11, 12, 12, 12];
+  const BR_LOOT_POOL = [1, 1, 2, 2, 4, 4, 3, 3, 3, 7, 7, 8, 8, 9, 5, 5, 6, 6, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 15, 15, 15];
   const BR_RARITIES = [
     { id: 'COMUNE', color: '#cbd5e1', weight: 46, damage: 1 },
     { id: 'NON COMUNE', color: '#4ade80', weight: 27, damage: 1.04 },
@@ -1539,7 +1597,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   }
   const canTake = (e, w) => e.loadout.includes(w) ? !!STACK[w] && e.ammo[w] < STACK[w].max : e.loadout.length < 6;
   function giveBRLoot(e, w, rarity = 'COMUNE', count) {
-    if (!e || (w > 10 && e !== me) || !canTake(e, w)) return false; // i bot non li usano
+    if (!e || (e.isBot && w > 10 && !(w >= 13 && w <= 15)) || !canTake(e, w)) return false; // i bot usano le cure ma non gli esplosivi
     const st = STACK[w];
     if (e.loadout.includes(w)) { e.ammo[w] = Math.min(st.max, e.ammo[w] + (count ?? st.n)); return true; }
     e.loadout.push(w); e.weaponRarity = e.weaponRarity || {}; e.weaponRarity[w] = rarity;
@@ -1548,11 +1606,12 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     return true;
   }
   function openChest(e, c) {
-    if (c.open) return;
+    if (!c || c.open) return;
+    if (match?.br && !match.host && e === me) { if (c.pendingUntil > performance.now()) return; c.pendingUntil = performance.now() + 1800; tx(match.hostCode || match.code, { t: 'brChest', i: BR.chests.indexOf(c) }); return; }
     c.open = true;
     const drop = rollBRDrop(!!c.bonus), w = drop.weapon;
     const tookIt = giveBRLoot(e, w, drop.rarity);
-    if (!tookIt) BR.loot.push({ x: c.x + rnd(-10, 10), y: c.y + rnd(-10, 10), weapon: w, rarity: drop.rarity, taken: false, born: performance.now() });
+    if (!tookIt) addBRLoot({ x: c.x + rnd(-10, 10), y: c.y + rnd(-10, 10), weapon: w, rarity: drop.rarity, taken: false, born: performance.now() });
     spawnParticles(c.x, c.y, rarityOf(drop.rarity).color, 16);
     if (e === me) {
       addMats(30); if (BR.stats) BR.stats.chests++;
@@ -1564,7 +1623,9 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   function brTryPickupLoot(e) {
     if (!BR || !e || e.isRemote || e.netControlled || e.hp <= 0 || e.bus || e.air > 0) return false;
     const item = BR.loot.find((l) => !l.taken && l.skip !== e && canTake(e, l.weapon) && dist(e, l) < 30);
-    if (!item || !giveBRLoot(e, item.weapon, item.rarity, item.ammo)) return false;
+    if (!item) return false;
+    if (match?.br && !match.host && e === me) { if (item.pendingBy === myCode) return false; item.pendingBy = myCode; tx(match.hostCode || match.code, { t: 'brLootTake', id: item.id }); return false; }
+    if (!giveBRLoot(e, item.weapon, item.rarity, item.ammo)) return false;
     item.taken = true;
     if (!STACK[item.weapon] && item.ammo != null) e.ammo[item.weapon] = item.ammo;
     spawnParticles(item.x, item.y, rarityOf(item.rarity).color, 10);
@@ -1572,13 +1633,32 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     return true;
   }
   const lootNear = () => BR && me.hp > 0 && !(me.air > 0) ? BR.loot.filter((l) => !l.taken && dist(me, l) < 36).sort((a, b) => dist(me, a) - dist(me, b))[0] : null;
-  const lootItem = (e, w, x, y) => ({ x, y, weapon: w, rarity: e.weaponRarity?.[w] || 'COMUNE', ammo: e.ammo[w], taken: false, born: performance.now() });
+  let brLootSeq = 0, brWorldSeq = 0;
+  const addBRLoot = (item) => { const entry = { ...item, id: String(item.id || `loot-${++brLootSeq}`) }; BR.loot.push(entry); return entry; };
+  const lootItem = (e, w, x, y) => ({ id: `loot-${++brLootSeq}`, x, y, weapon: w, rarity: e.weaponRarity?.[w] || 'COMUNE', ammo: e.ammo[w], taken: false, born: performance.now() });
+  function sendBRInventory(code, ent) {
+    if (!ent || !code) return;
+    tx(code, { t: 'brInventory', loadout: (ent.loadout || [0]).slice(0, 6), slot: ent.slot, ammo: Array.from(ent.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null), rarity: ent.weaponRarity || {} });
+  }
+  function sendBRWorldSnapshot(toCode) {
+    if (!match?.br || !match.host || !BR) return;
+    const message = { t: 'brWorld', seq: ++brWorldSeq, tick: BR.t, zone: zone ? { x: zone.x, y: zone.y, r: zone.r, t: zone.t } : null,
+      loot: (BR.loot || []).filter((item) => !item.taken).slice(0, 120).map((item) => ({ id: String(item.id || ''), x: item.x, y: item.y, weapon: item.weapon, rarity: item.rarity, ammo: item.ammo })),
+      chests: (BR.chests || []).map((chest) => !!chest.open), vans: (BR.vans || []).map((v) => ({ x: v.x, y: v.y })),
+      airdrop: BR.airdrop ? { ...BR.airdrop } : null, event: BR.event ? { ...BR.event } : null };
+    if (toCode) tx(toCode, message); else send(message);
+    if (rebootOn()) {
+      const cards = { t: 'brCards', v: message.vans, c: (BR.cards || []).map((card) => ({ x: card.x, y: card.y, who: rid(card.who), by: rid(card.by), t: card.t || 0 })) };
+      if (toCode) tx(toCode, cards); else send(cards);
+    }
+  }
   function swapLoot() {
     const item = lootNear(), old = me.slot;
     if (!item || (BR.near && !BR.near.open) || old === 0) return;
+    if (match?.br && !match.host) { if (item.pendingBy === myCode) return; item.pendingBy = myCode; tx(match.hostCode || match.code, { t: 'brLootTake', id: item.id, swap: true, replace: old }); return; }
     const w = item.weapon;
     if (w !== old && me.loadout.includes(w)) { soon(`HAI GIÀ: ${WEAPONS[w].name}`); return; }
-    BR.loot.push({ ...lootItem(me, old, me.x, me.y + 6), skip: me });
+    addBRLoot({ ...lootItem(me, old, me.x, me.y + 6), skip: me });
     me.loadout[me.loadout.indexOf(old)] = w; me.slot = w;
     me.weaponRarity = me.weaponRarity || {}; me.weaponRarity[w] = item.rarity;
     me.ammo[w] = item.ammo ?? STACK[w]?.n ?? WEAPONS[w].mag; me.reloadTimer = 0; me.drink = null;
@@ -1586,8 +1666,89 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
   }
   function dropLoot(e) {
     const ws = (e.loadout || []).filter((w) => w && !(STACK[w] && e.ammo[w] <= 0));
-    ws.forEach((w, n) => { const a = n / ws.length * Math.PI * 2; BR.loot.push(lootItem(e, w, e.x + Math.cos(a) * 26, e.y + Math.sin(a) * 26)); });
+    ws.forEach((w, n) => { const a = n / ws.length * Math.PI * 2; addBRLoot(lootItem(e, w, e.x + Math.cos(a) * 26, e.y + Math.sin(a) * 26)); });
     e.loadout = [0]; e.slot = 0;
+  }
+  // ===== REBOOT (duo e trio contro i bot): card a terra + 3 furgoni =====
+  const rebootOn = () => !!BR && (match ? !!match.br && match.size > 1 : teamSize > 1);
+  // online decide tutto l'host; gli altri ricevono le card e il via libera al ritorno
+  const rid = (e) => !e ? '' : e === me ? myCode : e.isRemote ? e.netCode : `b${e.brBotId}`;
+  const byId = (id) => [me, ...bots].find((e) => rid(e) === id) || null;
+  const mateAlive = () => !!BR && living().some((e) => mates(e, me));
+  const nearestVan = (e) => (BR.vans || []).slice().sort((a, b) => dist(e, a) - dist(e, b))[0];
+  function rebootJob(b) { // assegna una card per bot e coordina il recupero della squadra
+    if (!rebootOn() || !BR.cards || !b || b.hp <= 0) return null;
+    if (BR.cards.some((c) => c.by === b)) return nearestVan(b);
+    if (b.rebootTarget && (!BR.cards.includes(b.rebootTarget) || b.rebootTarget.by || b.rebootTarget.who.hp > 0)) b.rebootTarget = null;
+    const candidates = BR.cards.filter((c) => !c.by && c.who?.hp <= 0 && mates(c.who, b)).sort((a, z) => dist(b, a) - dist(b, z));
+    for (const card of candidates) {
+      const claimed = bots.some((other) => other !== b && other.isBot && !other.isRemote && other.hp > 0 && other.rebootTarget === card);
+      if (claimed) continue;
+      const threat = living().filter((other) => !mates(other, b) && other !== b).sort((a, z) => dist(a, card) - dist(z, card))[0];
+      if (threat && dist(threat, card) < 105 && dist(b, card) > 160) continue;
+      b.rebootTarget = card;
+      return card;
+    }
+    b.rebootTarget = null;
+    return null;
+  }
+  function revive(card, van) {
+    const e = card.who;
+    BR.cards = BR.cards.filter((c) => c !== card);
+    e.revivedAt = performance.now();
+    if (e.isRemote) { e.hp = 100; tx(e.netCode, { t: 'brRevive', x: van.x, y: van.y }); return; }
+    comeBack(e, van);
+  }
+  function comeBack(e, van) {
+    if (e === me) BR.pendingLoss = false;
+    Object.assign(e, { x: van.x + 40, y: van.y + 40, hp: 100, shield: 0, loadout: [0, 1], slot: 1, air: 0.6, bus: false, drink: null, act: null, fly: null, ride: null, goal: { x: van.x + 40, y: van.y + 70 }, drop: null, houseRoute: null, corner: null, prog: null, danceT: 0 });
+    e.ammo[1] = WEAPONS[1].mag;
+    if (e === me) spec = null;
+    spawnParticles(van.x, van.y, '#22d3ee', 30); spawnFloat(van.x, van.y - 40, `${e.name || PLAYER_NAME} È TORNATO!`, '#22d3ee', true); SFX.level();
+  }
+  function updateReboot(dt) {
+    if (!rebootOn() || BR.t < BR_BUS) return;
+    BR.cards ||= [];
+    // In una partita online solo l'host sceglie i punti dei furgoni.
+    // Gli altri client li ricevono nel messaggio brCards: non devono ricalcolarli
+    // usando la propria posizione, altrimenti possono vedere furgoni in punti diversi.
+    if (!BR.vans && match?.br && !match.host) return;
+    BR.vans ||= [[0.37, 0.38], [0.65, 0.44], [0.44, 0.66]].map(([fx, fy]) => {
+      const x0 = fx * ARENA_W, y0 = fy * ARENA_H;
+      for (let r = 0; r < 500; r += 24) for (let a = 0; a < 6.3; a += 0.5) {
+        const x = x0 + Math.cos(a) * r, y = y0 + Math.sin(a) * r;
+        if (inLand(x, y, 200) && [[-30, 0], [30, 0], [0, 0], [40, 40]].every(([dx, dy]) => !isBlocked(me, x + dx, y + dy))) return { x, y };
+      }
+      return { x: x0, y: y0 };
+    });
+    if (match && !match.host) return;
+    [me, ...bots].forEach((e) => { // ogni caduto lascia una card, anche nelle squadre composte solo da bot
+      if (e.hp <= 0 && !e.left && !(performance.now() - e.revivedAt < 3000) && !BR.cards.some((c) => c.who === e)) BR.cards.push({ x: e.x, y: e.y, who: e, by: null });
+    });
+    BR.cards.slice().forEach((c) => {
+      if (c.by && c.by.hp <= 0) c.by = null; // chi la portava è caduto: la card torna a terra
+      if (!c.by) {
+        const p = living().find((e) => mates(e, c.who) && !(e.air > 0) && !e.bus && dist(e, c) < 40);
+        if (p) { c.by = p; spawnFloat(p.x, p.y - 28, 'REBOOT CARD PRESA', '#22d3ee', true); }
+        return;
+      }
+      c.x = c.by.x; c.y = c.by.y;
+      const van = nearestVan(c.by), at = van && dist(c.by, van) < 70;
+      c.t = at && (c.by === me ? keys.KeyG : !c.by.isRemote || c.by.use) ? (c.t || 0) + dt : 0;
+      if (c.t >= 3) revive(c, van);
+    });
+  }
+  function drawReboot() {
+    if (!rebootOn() || !BR.vans) return;
+    BR.vans.forEach((v) => {
+      if (!onScreen(v.x, v.y, 100)) return;
+      box(v.x - 30, v.y - 26, 60, 34, '#1d4ed8'); box(v.x - 26, v.y - 22, 36, 14, '#93c5fd'); box(v.x + 14, v.y - 22, 12, 20, '#e0f2fe');
+      box(v.x - 24, v.y + 6, 12, 10, '#111827'); box(v.x + 12, v.y + 6, 12, 10, '#111827'); box(v.x - 3, v.y - 40, 6, 14, '#22d3ee');
+      label('REBOOT', v.x, v.y - 44, 9, '#fff');
+      const c = BR.cards.find((q) => q.t > 0 && dist(q.by, v) < 70);
+      if (c) { box(v.x - 30, v.y + 22, 60, 6, '#0f172a'); box(v.x - 30, v.y + 22, 20 * Math.min(3, c.t), 6, '#22d3ee'); }
+    });
+    BR.cards.forEach((c) => { if (!c.by && onScreen(c.x, c.y, 40)) { box(c.x - 9, c.y - 13, 18, 24, '#0f172a'); box(c.x - 7, c.y - 11, 14, 20, '#22d3ee'); box(c.x - 3, c.y - 6, 6, 6, '#fff'); label('REBOOT CARD', c.x, c.y - 18, 8, '#a5f3fc'); } });
   }
   function updateBRWorldEvents(dt) {
     if (!BR || BR.t < BR_BUS) return;
@@ -1609,7 +1770,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
         if (!e || e.isRemote || e.netControlled || e.hp <= 0 || e.air > 0 || dist(e, BR.airdrop) > 34) continue;
         BR.airdrop.opened = true;
         const took = giveBRLoot(e, BR.airdrop.weapon, BR.airdrop.rarity);
-        if (!took) BR.loot.push({ x: BR.airdrop.x, y: BR.airdrop.y + 16, weapon: BR.airdrop.weapon, rarity: BR.airdrop.rarity, taken: false, born: performance.now(), source: 'AIRDROP' });
+        if (!took) addBRLoot({ x: BR.airdrop.x, y: BR.airdrop.y + 16, weapon: BR.airdrop.weapon, rarity: BR.airdrop.rarity, taken: false, born: performance.now(), source: 'AIRDROP' });
         if (e === me) {
           if (BR.stats) BR.stats.airdrops++;
           addQuestProgress('airdrops', 1);
@@ -1701,6 +1862,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       brTryPickupLoot(e);
       if (!(e.air > 0) && !e.bus && !inLand(e.x, e.y)) { const a = Math.atan2(ARENA_H / 2 - e.y, ARENA_W / 2 - e.x); e.x += Math.cos(a) * 300 * dt; e.y += Math.sin(a) * 300 * dt; }
     });
+    updateReboot(dt);
     updateBRWorldEvents(dt);
     BR.loot = BR.loot.filter((item) => !item.taken);
   }
@@ -1968,7 +2130,8 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       const endgame = zone.r < 450 || living().length <= 4;
       const sight = !!t && hasSight(b, t);
       b.seen = sight ? b.seen || now : 0;
-      const engage = !!t && !b.fleeing && (endgame || d < (guns.length ? 520 : 90));
+      const job = rebootJob(b);
+      const engage = !!t && !b.fleeing && (!job || d < 200) && (endgame || d < (guns.length ? 520 : 90));
       const aim = t ? Math.atan2(t.y - b.y, t.x - b.x) : b.angle;
 
       const fin = !b.fleeing && botFinisher(b, nearest(b), dt);
@@ -1978,7 +2141,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
         return;
       }
 
-      const cure = b.hp < 60 && b.loadout.includes(7) && b.ammo[7] > 0 ? 7 : b.shield < 100 && b.loadout.includes(3) && b.ammo[3] > 0 ? 3 : 0;
+      const cure = b.hp < 45 && b.loadout.includes(7) && b.ammo[7] > 0 ? 7 : b.hp < 82 && b.loadout.includes(13) && b.ammo[13] > 0 ? 13 : b.hp < 100 && b.shield < 70 && b.loadout.includes(15) && b.ammo[15] > 0 ? 15 : b.shield < 55 && b.loadout.includes(14) && b.ammo[14] > 0 ? 14 : b.shield < 100 && b.loadout.includes(3) && b.ammo[3] > 0 ? 3 : 0;
       if (!sight && !b.fleeing && cure) {
         b.slot = cure; fireWeapon(b);
         if (b.drink) { // beve camminando
@@ -1987,7 +2150,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
           return;
         }
       }
-      if (b.slot === 3 || b.slot === 7) { b.drink = null; b.slot = guns[0] || 0; }
+      if (WEAPONS[b.slot]?.heal || WEAPONS[b.slot]?.healthHeal) { b.drink = null; b.slot = guns[0] || 0; }
 
       if (engage) {
         b.angle = aim;
@@ -2035,6 +2198,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       }
       const boss = leaderOf(b);
       if (boss && boss.hp > 0 && dist(b, boss) > 200) goal = boss;
+      if (job && !b.fleeing) goal = job;
       b.angle = Math.atan2(goal.y - b.y, goal.x - b.x);
       botWalk(b, goal, dt);
       // mentre scappa dalla tempesta spara comunque a chi è vicino, senza fermarsi
@@ -2399,6 +2563,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     return true;
   }
   function finishZoneIfAlone() {
+    if (BR?.pendingLoss && !mateAlive()) { BR.pendingLoss = false; BR.stats.placement = teamsAlive() + 1; stat('l'); stat('m'); } // squadra eliminata
     if (gameState !== 'playing') return;
     const left = living();
     if (BR ? teamsAlive() > 1 : left.length > 1) return;
@@ -2454,7 +2619,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
     else spawnDamage(t, dmg, crit, hadShield ? '#38bdf8' : '#fff', hadShield && t !== me);
     if (!storm) hitFx(t, crit, hadShield, from);
     if (from && from !== t) { t.hitBy = from; t.hitTime = performance.now(); t.danceT = 0; t.danceAt = 0; }
-    if (t === me) { cam.shake = 4; if (t.hp <= 0) { buildMode = false; edit = null; if (match?.br) send({ t: 'brElim', killer: from?.netCode || '', victim: myCode }); } }
+    if (t === me) { cam.shake = 4; if (t.hp <= 0) { buildMode = false; edit = null; if (match?.br) send({ t: 'brElim', killer: from?.netCode || '', victim: myCode, x: me.x, y: me.y, loadout: (me.loadout || [0]).slice(0, 6), ammo: Array.from(me.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null), rarity: me.weaponRarity || {} }); } }
     if (t.hp > 0) return;
     if (BR) {
       dropLoot(t);
@@ -2479,7 +2644,7 @@ scream,SCREAM,L,#f8fafc,#09090b,#111114,#050506,#e5e7eb,long,scream`.split('\n')
       else if (from?.netCode) tx(from.netCode, { t: 'zBotElim', id: t.netBotId });
     }
     if (t === me) {
-      stat('l'); stat('m');
+      if (rebootOn() && mateAlive()) BR.pendingLoss = true; else { stat('l'); stat('m'); } // col compagno vivo la partita continua
       if (match?.multi && from?.netCode) send({ t: 'zElim', killer: from.netCode, victim: myCode });
     }
     drones.push({ x: t.x, y: t.y, t: 0, skin: t.skin });
@@ -2861,6 +3026,11 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     ctx.restore();
     const phase = zone.t % 24, left = Math.ceil(phase < 12 ? 12 - phase : 24 - phase);
     label(BR && BR.t < 0 ? `IL BUS PARTE TRA ${Math.ceil(-BR.t)}  •  ${BR.shown ?? brPlayerCount} GIOCATORI` : BR && BR.t < BR_BUS ? `BUS IN VOLO  •  VIVI: ${living().length}/${brPlayerCount}` : `${phase < 12 ? 'SAFE FERMA' : 'LA SAFE SI STRINGE'} ${left}s  •  VIVI: ${living().length}${BR ? `  •  MATERIALI: ${me.mats}` : ''}${BR?.event ? '  •  EVENTO BONUS!' : ''}`, W / 2, 52, 9, '#e9d5ff');
+    if (rebootOn() && BR.cards?.length) {
+      const c = BR.cards.find((q) => q.who === me);
+      if (me.hp <= 0 && c) label(c.by ? 'IL TUO ALLEATO HA LA CARD' : 'IL TUO ALLEATO PUÒ REBOOTARTI', W / 2, 110, 12, '#22d3ee');
+      else if (me.hp > 0 && BR.cards.some((q) => q.by === me)) label(`PORTA LA CARD A UN FURGONE E TIENI ${MOBILE ? 'USA' : keyName('INTERAGISCI')}`, W / 2, 110, 11, '#22d3ee');
+    }
     if (BR && me.bus) label(MOBILE ? 'TOCCA SALTO PER LANCIARTI' : 'PREMI SPAZIO PER LANCIARTI', W / 2, 90, 18, '#fde047');
     else if (BR && me.air > 0) label(MOBILE ? 'TOCCA SALTO PER SGANCIARE IL DELTAPLANO' : 'PREMI SPAZIO PER SGANCIARE IL DELTAPLANO', W / 2, 90, 12, '#fde047');
     if (me.hp <= 0) label(`SPETTATORE: ${focus().name || ''}  ${MOBILE ? '(tocca per cambiare)' : '(← → o click per cambiare)'}`, W / 2, 66, 9, '#fde047');
@@ -2888,6 +3058,8 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       BR.cities.forEach((c) => tag(c.name, ox + c.x * k, oy + c.y * k - 12));
       (BR.beaches || []).forEach((b) => tag(b.name, ox + b.x * k, oy + b.y * k - 10, '#fde68a'));
       (BR.landmarks || []).forEach((p) => { oval(ox + p.x * k, oy + p.y * k, 3, 3, '#22d3ee'); tag(p.name, ox + p.x * k, oy + p.y * k - 6, '#a5f3fc'); });
+      (BR.vans || []).forEach((v) => { box(ox + v.x * k - 4, oy + v.y * k - 3, 8, 6, '#2563eb'); tag('REBOOT', ox + v.x * k, oy + v.y * k - 6, '#a5f3fc'); });
+      (BR.cards || []).forEach((c) => { if (!c.by && (c.who === me || mates(c.who, me))) oval(ox + c.x * k, oy + c.y * k, 4, 4, '#22d3ee'); });
       const w = BR.bounty;
       if (w && w.hp > 0) { oval(ox + w.x * k, oy + w.y * k, 6, 6, '#ef4444'); tag(w === me ? 'TAGLIA SU DI TE' : `TAGLIA ${w.name}`, ox + w.x * k, oy + w.y * k - 8, '#fca5a5'); }
       if (BR.airdrop && !BR.airdrop.opened) { oval(ox + BR.airdrop.x * k, oy + BR.airdrop.y * k, 5, 5, '#facc15'); tag('AIRDROP', ox + BR.airdrop.x * k, oy + BR.airdrop.y * k - 8, '#fde047'); }
@@ -3025,7 +3197,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       x, y, r: isBot ? 11 : 12, angle: isBot ? Math.PI : 0,
       hp: 100, shield: 100, stamina: 100, dashTimer: 0, dashCd: 0,
       skin, isBot, slot: 1, jumpT: 0,
-      ammo: [Infinity, 5, 30, Infinity, 25, Infinity, Infinity, 0, 5, 3, 3, 6, 4],
+      ammo: [Infinity, 5, 30, Infinity, 25, Infinity, Infinity, 0, 5, 3, 3, 6, 4, 0, 0, 0],
       fireCd: 0, reloadTimer: 0, hitFlash: 0, animT: 0, walking: false,
       aiState: 'approach', aiTimer: 0, aiStrafe: 1, buildCd: 0
     };
@@ -3919,7 +4091,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (ent.isBot) {
       const t = performance.now();
       if (ent.heldSlot !== ent.slot) { ent.swapUntil = t + (ent.heldSlot === 3 ? 600 : 300); ent.heldSlot = ent.slot; }
-      if (t < ent.swapUntil && w.id !== 'mini' && w.id !== 'razzo') return;
+      if (t < ent.swapUntil && !w.heal && !w.healthHeal && w.id !== 'mini' && w.id !== 'razzo') return;
     }
     shooter = ent;
     shotKey = 0;
@@ -3944,8 +4116,8 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       else ent.hook = { x: tx, y: ty };
       return;
     }
-    if (w.id === 'mini' || w.id === 'medkit') { // parte il timer: la cura arriva solo alla fine
-      const need = w.id === 'medkit' ? ent.hp < 100 : ent.shield < 100 || (!BR && ent.hp < 100);
+    if (w.heal || w.healthHeal || w.id === 'mini' || w.id === 'medkit') { // consumabili: effetto solo al termine
+      const need = (w.healthHeal > 0 && ent.hp < 100) || (w.heal > 0 && ent.shield < 100) || (w.id === 'mini' && !BR && ent.hp < 100);
       if (!ent.drink && need && ent.ammo[ent.slot] > 0) ent.drink = { t: 0, slot: ent.slot };
       return;
     }
@@ -4047,15 +4219,15 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       if (stop) ent.drink = null;
       else if ((ent.drink.t += dt) >= drinkTime(ent.drink.slot)) {
         const used = ent.drink.slot;
-        if (WEAPONS[used].id === 'medkit') {
-          ent.hp = 100; spawnFloat(ent.x, ent.y - 18, 'VITA PIENA', '#4ade80'); addFx('heal', ent.x, ent.y, '#4ade80', '');
-        } else {
-          const heal = WEAPONS[used].heal;
-          ent.shield = Math.min(100, ent.shield + heal);
-          if (ent.shield === 100) ent.hp = Math.min(100, ent.hp + 10);
-          spawnFloat(ent.x, ent.y - 18, '+' + heal, '#00e5ff');
-          addFx('heal', ent.x, ent.y, '#38bdf8', ent.shield === 100 ? 'SCUDO PIENO!' : '');
-        }
+        const healing = WEAPONS[used];
+        const hpGain = healing.id === 'medkit' ? 100 - ent.hp : (healing.healthHeal || 0);
+        const shieldGain = healing.heal || 0;
+        ent.hp = Math.min(100, ent.hp + hpGain);
+        ent.shield = Math.min(100, ent.shield + shieldGain);
+        if (used === 3 && ent.shield === 100) ent.hp = Math.min(100, ent.hp + 10);
+        const gained = [hpGain > 0 ? `+${Math.round(Math.min(hpGain, 100))} VITA` : '', shieldGain > 0 ? `+${Math.round(Math.min(shieldGain, 100))} SCUDO` : ''].filter(Boolean).join(' · ') || 'CURA';
+        spawnFloat(ent.x, ent.y - 18, gained, hpGain ? '#4ade80' : '#38bdf8');
+        addFx('heal', ent.x, ent.y, hpGain ? '#4ade80' : '#38bdf8', ent.shield === 100 ? 'SCUDO PIENO!' : '');
         if (BR && STACK[used] && --ent.ammo[used] <= 0) { ent.loadout = ent.loadout.filter((w) => w !== used); ent.slot = gunsOf(ent)[0] || 0; }
         if (ent === focus()) addFx('flash', 0, 0, '56,189,248');
         ent.drink = null; ent.fireCd = 0.15; ent.popAt = performance.now();
@@ -4502,8 +4674,9 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (!front && Math.cos(angle) < 0) g.scale(-1, 1);
     const other = extras || (holder && holder !== player ? holder : null);
     const pk = gameState === 'lobby' ? 0.65 : 1, py = 6 + 12 * (1 - pk);
-    if (other) { if (other.pet) { petShadow(g, 26, py, pk, other.pet); drawPet(g, 26, py + bob, pk, other.pet, 1 + Math.floor(performance.now() / 260) % 2); } if (other.pack) drawBackPack(g, 0, bob, other.pack); drawCrown(g, 0, -20 + bob, !!other.crown); }
-    else if (skin === SKINS[selectedSkinIdx]) { drawBackPack(g, 0, bob); if (!holder) petShadow(g, myPetX(), py, pk, P.pet); if (!holder) drawPet(g, myPetX(), py + bob, pk, P.pet, 1 + Math.floor(performance.now() / 260) % 2); drawCrown(g, 0, -20 + bob); }
+    const hideLobbyPets = gameState === 'lobby' && lobbyTab === 'LOBBY' && partyHasOtherPlayers();
+    if (other) { if (other.pet && !hideLobbyPets) { petShadow(g, 26, py, pk, other.pet); drawPet(g, 26, py + bob, pk, other.pet, 1 + Math.floor(performance.now() / 260) % 2); } if (other.pack) drawBackPack(g, 0, bob, other.pack); drawCrown(g, 0, -20 + bob, !!other.crown); }
+    else if (skin === SKINS[selectedSkinIdx]) { drawBackPack(g, 0, bob); if (!holder && !hideLobbyPets) petShadow(g, myPetX(), py, pk, P.pet); if (!holder && !hideLobbyPets) drawPet(g, myPetX(), py + bob, pk, P.pet, 1 + Math.floor(performance.now() / 260) % 2); drawCrown(g, 0, -20 + bob); }
     g.drawImage(hitFlash ? sprite.flash : sprite.img, -16, -20 + bob);
     g.restore();
     if (holder && !behind) { if (arms) drawArms(g, holder, angle, bob, hitFlash); drawHeld(holder, angle); }
@@ -4663,7 +4836,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     else if (hit(MODE_IMG)) lobbyTab = 'MODALITA';
     else if (hit(LOBBY_BTNS.play)) play();
     else if (hit(LOBBY_BTNS.mode)) lobbyTab = 'MODALITA';
-    else if (hit(LOBBY_BTNS.key)) soon('CHIAVE PERSONALIZZATA: IN ARRIVO');
+    else if (hit(LOBBY_BTNS.key)) { if (party) togglePartyReady(); else soon('CHIAVE PERSONALIZZATA: IN ARRIVO'); }
     else if (hit(LOBBY_BTNS.settings)) lobbyTab = 'IMPOSTAZIONI';
     else if (hit(LOBBY_BTNS.discord)) {
       if (DISCORD_URL) window.open(DISCORD_URL, '_blank', 'noopener');
@@ -5330,6 +5503,8 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
     [[42, 9, 0.25], [32, 7, 0.4], [22, 5, 0.8]].forEach(([rx, ry, a]) => oval(W / 2, 260, rx, ry, `rgba(255,255,255,${a})`));
   }
 
+
+
   function drawLobby() {
     drawLobbyScreen();
     drawOverlays();
@@ -5379,8 +5554,8 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
     button(LOBBY_BTNS.mode, 'CAMBIA MODALITÀ', 9);
     if (isBR()) button(TEAM_BTN, `SQUADRA: ${TEAM_NAMES[teamSize - 1]} ▸`, 9, '#fde047', '#000');
     glow(LOBBY_BTNS.play, '#fff200', 24);
-    button(LOBBY_BTNS.play, search ? 'ANNULLA' : party && !party.leader ? 'ATTENDI IL LEADER' : party ? `GIOCA ${party.members.length}/${PARTY_LIMIT}` : 'GIOCA', party && !party.leader ? 10 : 17, '#ffff00', '#000');
-    button(LOBBY_BTNS.key, 'CHIAVE PERSONALIZZATA', 7);
+    button(LOBBY_BTNS.play, search ? 'ANNULLA' : party && !party.leader ? 'ATTENDI IL LEADER' : party ? `PRONTI ${party.members.filter((m) => m.ready).length}/${party.members.length}` : 'GIOCA', party && !party.leader ? 10 : 14, '#ffff00', '#000');
+    button(LOBBY_BTNS.key, party ? (party.members.find((m) => m.code === myCode)?.ready ? 'PRONTO ✓' : 'NON PRONTO') : 'CHIAVE PERSONALIZZATA', 7, party ? '#16a34a' : '#0a4fd6', party ? '#fff' : '#2fb4ff');
     button(LOBBY_BTNS.discord, 'UNISCITI AL DISCORD!', 9, '#0a4fd6', '#2fb4ff');
     button(LOBBY_BTNS.settings, 'IMPOSTAZIONI', 9, '#0a4fd6', '#2fb4ff');
   }
@@ -5401,7 +5576,7 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
         else { ctx.drawImage(grassTiles[(gx * 7 + gy * 13) % grassTiles.length], px, py); if (!BR) drawDeco(gx, gy, px, py); }
       }
     }
-    if (BR) drawBRGround();
+    if (BR) { drawBRGround(); drawReboot(); }
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
     for (const b of builds.values()) {
       if (!onScreen(bounds(b).x, bounds(b).y)) continue;
@@ -5623,7 +5798,8 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
       stamp(a, joint, 3, c1); stamp(joint, end, 3, c2);
     };
     // il pet resta accanto (non gira insieme al ballerino); in partita il tuo ti segue già da solo
-    const pet = gameState !== 'lobby' ? (extras?.pet || 0) : extras ? extras.pet : skin === SKINS[selectedSkinIdx] ? P.pet : 0;
+    const pet = gameState === 'lobby' && lobbyTab === 'LOBBY' && partyHasOtherPlayers() ? 0
+      : gameState !== 'lobby' ? (extras?.pet || 0) : extras ? extras.pet : skin === SKINS[selectedSkinIdx] ? P.pet : 0;
     if (pet) {
       petShadow(g, x + (extras ? 26 : myPetX()) * scale, y + 6 * scale, scale, pet);
       drawDancingPet(g, x + (extras ? 26 : myPetX()) * scale, y + (gameState === 'lobby' ? 10.2 : 6) * scale, scale * (gameState === 'lobby' ? 0.65 : 1), pet);
@@ -5834,6 +6010,9 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     if (i === 10) { box(-8, -6, 16, 12, '#7c3aed'); box(-6, -8, 12, 16, '#7c3aed'); box(-4, -4, 8, 8, '#c4b5fd'); box(-1, -1, 3, 3, '#fff'); return; } // shockwave: non ha uno sprite in GUNS
     if (i === 11) { box(-9, -6, 18, 18, '#052e16'); box(-11, -3, 22, 12, '#052e16'); box(-7, -5, 14, 16, '#15803d'); box(-9, -2, 18, 10, '#15803d'); box(-6, -2, 5, 7, '#4ade80'); box(-5, -11, 10, 5, '#9ca3af'); box(3, -10, 9, 3, '#e5e7eb'); box(9, -8, 3, 8, '#e5e7eb'); return; }
     if (i === 12) { box(-7, -4, 14, 12, '#ea580c'); box(-4, -8, 8, 4, '#fed7aa'); box(-2, -11, 4, 3, '#7c2d12'); box(-4, 0, 8, 5, '#fde047'); return; }
+    if (i === 13) { box(-9, -5, 18, 11, '#f8fafc'); box(-3, -5, 6, 11, '#16a34a'); box(-9, -1, 18, 3, '#16a34a'); box(-7, -8, 14, 3, '#94a3b8'); return; }
+    if (i === 14) { box(-6, -8, 12, 15, '#1d4ed8'); box(-4, -12, 8, 4, '#93c5fd'); box(-3, -4, 6, 7, '#bfdbfe'); box(-2, -2, 4, 3, '#fff'); return; }
+    if (i === 15) { box(-7, -6, 14, 13, '#7e22ce'); box(-4, -10, 8, 4, '#c084fc'); box(-4, -2, 8, 5, '#4ade80'); box(-2, -12, 4, 2, '#f0abfc'); return; }
     if (i !== 0) { drawPixGun(i, a); return; }
     if (i === 0 && PIXHEADS[shape]) {
       ctx.save(); ctx.shadowBlur = 0;
@@ -6061,7 +6240,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(cx, cy, 21, -Math.PI / 2, -Math.PI / 2 + k * Math.PI * 2); ctx.stroke();
     ctx.restore();
     label((drinkTime(d.slot) - d.t).toFixed(1), cx, cy + 5, 13, '#fff');
-    label(WEAPONS[d.slot]?.name === 'MEDIKIT' ? 'MEDIKIT' : 'MINI SCUDO', cx, cy + 41, 10, '#7dd3fc');
+    label(WEAPONS[d.slot]?.name || 'CURA', cx, cy + 41, 10, '#7dd3fc');
   }
 
   let paused = false, pausedAt = 0;
@@ -6120,10 +6299,45 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     if (SET.showFps) { label(`FPS ${stats.fps}`, 8, y, 9, '#4ade80', 'left'); y += 13; }
     if (SET.showPing) label(stats.ping === null ? 'PING -- (offline)' : `PING ${stats.ping} ms`, 8, y, 9, '#7dd3fc', 'left');
   }
+  function drawMiniMap() {
+    if (gameState !== 'playing' || showMap) return;
+    const x = 478, y = 8, w = 148, h = 104, pad = 5;
+    ctx.save();
+    box(x - 2, y - 2, w + 4, h + 4, 'rgba(3,12,30,0.82)');
+    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.5; ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
+    ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    const k = Math.min((w - pad * 2) / ARENA_W, (h - pad * 2) / ARENA_H);
+    const ox = x + (w - ARENA_W * k) / 2, oy = y + (h - ARENA_H * k) / 2;
+    ctx.fillStyle = BR ? '#0c4a6e' : '#14532d'; ctx.fillRect(x, y, w, h);
+    ctx.save(); ctx.translate(ox, oy);
+    if (BR) paintIsland(k, ctx);
+    else {
+      ctx.fillStyle = '#166534'; ctx.fillRect(0, 0, ARENA_W * k, ARENA_H * k);
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
+      for (let gx = 0; gx <= ARENA_W; gx += TILE * 4) { ctx.beginPath(); ctx.moveTo(gx * k, 0); ctx.lineTo(gx * k, ARENA_H * k); ctx.stroke(); }
+      for (let gy = 0; gy <= ARENA_H; gy += TILE * 4) { ctx.beginPath(); ctx.moveTo(0, gy * k); ctx.lineTo(ARENA_W * k, gy * k); ctx.stroke(); }
+      builds.forEach((piece) => { const r = bounds(piece); ctx.fillStyle = '#94a3b8'; ctx.fillRect(r.x * k, r.y * k, r.w * k, r.h * k); });
+    }
+    if (BR && zone) {
+      ctx.fillStyle = 'rgba(124,58,237,0.38)'; ctx.beginPath(); ctx.rect(0, 0, ARENA_W * k, ARENA_H * k); ctx.arc(zone.x * k, zone.y * k, Math.max(1, zone.r * k), 0, Math.PI * 2, true); ctx.fill('evenodd');
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(zone.x * k, zone.y * k, zone.r * k, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (BR) {
+      (BR.vans || []).forEach((v) => { box(v.x * k - 2, v.y * k - 2, 4, 4, '#38bdf8'); });
+      (BR.cards || []).filter((c) => !c.by && (c.who === me || mates(c.who, me))).forEach((c) => { box(c.x * k - 1, c.y * k - 1, 3, 3, '#22d3ee'); });
+      if (BR.airdrop && !BR.airdrop.opened) { ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(BR.airdrop.x * k, BR.airdrop.y * k, 3, 0, Math.PI * 2); ctx.fill(); }
+    }
+    bots.filter((b) => b.hp > 0).forEach((b) => { ctx.fillStyle = BR && mates(b, me) ? '#38bdf8' : '#fb7185'; ctx.beginPath(); ctx.arc(b.x * k, b.y * k, 2, 0, Math.PI * 2); ctx.fill(); });
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(me.x * k, me.y * k, 3, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+    label(BR?.mapName ? `MINIMAP · ${BR.mapName}` : 'MINIMAP', x + 5, y + h - 4, 6, '#e0f2fe', 'left');
+  }
   function drawHUD() {
     drawVitals();
     drawFx();
     if (BR && !showMap) drawMateArrows();
+    drawMiniMap();
     drawDrinkTimer();
     if (!edit) { drawScore(); drawInventory(); drawBuildBar(); if (isAiming() && !MOBILE) box(530, 258, 104, 46, 'rgba(0,0,0,0.55)'); }
     drawTrainingToggle();
@@ -6156,7 +6370,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
 
     if (BR && BR.killFeed?.length && gameState === 'playing') {
       BR.killFeed.filter((item) => performance.now() - item.at < 6500).slice(0, 4).forEach((item, i) => {
-        const y = 78 + i * 21, alpha = Math.max(0.35, 1 - (performance.now() - item.at) / 6500);
+        const y = 119 + i * 21, alpha = Math.max(0.35, 1 - (performance.now() - item.at) / 6500);
         ctx.save(); ctx.globalAlpha = alpha; box(438, y - 12, 194, 18, 'rgba(5,16,43,0.72)');
         label(item.text, 535, y, 7, '#fff', 'center', 184); ctx.restore();
       });
@@ -6254,7 +6468,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     peer = new Peer(NET_PREFIX + code, PEER_OPTS);
     peer.on('open', () => { netReady = true; codeRetries = 0; });
     peer.on('connection', wire);
-    peer.on('disconnected', () => { netReady = false; setTimeout(() => { if (peer && !peer.destroyed) peer.reconnect(); }, 3000); });
+    peer.on('disconnected', () => { netReady = false; setTimeout(() => { if (peer && !peer.destroyed && !netReady) { try { peer.reconnect(); } catch (_) {} } }, 1800); });
     peer.on('error', (e) => {
       if (e.type !== 'unavailable-id') return;
       peer.destroy();
@@ -6263,11 +6477,23 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       myCode = newCode(); netStart(myCode);
     });
   }
+  const NET_MESSAGE_TYPES = new Set(('hello ping freq facc inv invacc invrej leaveparty partyEnd partyReady partySync partyStart bye freq facc zoneJoin zoneQueueLeave zoneQueueStatus zoneQueueStart zoneQueueCancel mm mmok mmno brParty brStart start leave round s shot rocket toss place mask bdmg hit dead zstate zshot zHit zElim zleave zbotstate zbotshot zBotHit zBotElim zHostChange brState brHit brElim brLeave brCards brBotState brBotHit brBotElim brRemoveBuild emote brRevive brWorld brWorldRequest brChest brLootTake brInventory brLootAck brHostChange').split(' '));
+  function validNetMessage(m) {
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string' || !NET_MESSAGE_TYPES.has(m.t)) return false;
+    try { return JSON.stringify(m).length <= 48000; } catch (_) { return false; }
+  }
   function wire(conn) {
-    if (!conn.peer.startsWith(NET_PREFIX)) return conn.close();
+    if (typeof conn.peer !== 'string' || !conn.peer.startsWith(NET_PREFIX)) return conn.close();
     const code = conn.peer.slice(NET_PREFIX.length);
-    conn.on('open', () => { conns.set(code, conn); conn.send({ t: 'hello', p: myProfile() }); });
-    conn.on('data', (m) => { if (m && typeof m === 'object') onMessage(code, m); });
+    if (!/^[A-Z0-9]{6}$/.test(code)) return conn.close();
+    conn.on('open', () => { conns.set(code, conn); clearReconnect(code); conn.send({ t: 'hello', p: myProfile() }); if (match?.br && !match.host) tx(match.hostCode || match.code, { t: 'brWorldRequest' }); });
+    conn.on('data', (m) => {
+      if (!validNetMessage(m)) return;
+      const now = performance.now();
+      if (now - (conn._rateAt || 0) > 1000) { conn._rateAt = now; conn._rateCount = 0; }
+      if (++conn._rateCount > 180) return;
+      onMessage(code, m);
+    });
     conn.on('close', () => { if (conns.get(code) === conn) { conns.delete(code); lost(code); } });
   }
   function tx(code, msg) { const c = conns.get(code); if (c && c.open) c.send(msg); }
@@ -6277,10 +6503,21 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     else tx(match.code, msg);
   };
   const partyMembers = () => party?.members || [];
+  function togglePartyReady() {
+    if (!party) return;
+    const self = party.members.find((m) => m.code === myCode);
+    if (!self) return;
+    self.ready = !self.ready;
+    if (party.leader) syncParty();
+    else tx(party.code, { t: 'partyReady', ready: self.ready });
+    soon(self.ready ? 'SEI PRONTO!' : 'NON SEI PIÙ PRONTO');
+  }
+  // Nasconde tutti i pet nella schermata principale della lobby quando è presente almeno un compagno.
+  const partyHasOtherPlayers = () => partyMembers().some((member) => member.code !== myCode);
   function syncParty() {
     if (!party?.leader) return;
     party.members = party.members.slice(0, PARTY_LIMIT).map((m) => ({
-      code: m.code,
+      code: m.code, ready: !!m.ready,
       profile: m.code === myCode ? cleanProfile(myProfile()) : cleanProfile(peers.get(m.code) || m.profile || {}),
     }));
     const roster = party.members;
@@ -6315,8 +6552,23 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     c.on('open', () => then && then());
     if (fail) setTimeout(() => { if (!online(code)) fail(); }, 12000);
   }
-  function lost(code) {
-    if (match?.multi && match.codes.includes(code)) onMatchMessage({ t: 'zleave' }, code);
+  const reconnecting = new Map();
+  function clearReconnect(code) { const state = reconnecting.get(code); if (state) { clearTimeout(state.timer); clearInterval(state.poll); reconnecting.delete(code); } }
+  function finalizeLost(code) {
+    if (match?.multi && match.codes.includes(code)) {
+      const wasHost = !match.host && code === (match.hostCode || match.code);
+      onMatchMessage({ t: 'zleave' }, code);
+      match.roster = (match.roster || []).filter((member) => member.code !== code);
+      if (wasHost) {
+        const elected = match.roster[0]?.code || '';
+        if (elected) {
+          match.hostCode = elected; match.hostEpoch = (match.hostEpoch || 0) + 1;
+          match.host = elected === myCode; match.code = match.host ? (match.codes[0] || '') : elected;
+          bots.forEach((entry) => { if (entry.isBot) entry.netControlled = !match.host; });
+          if (match.host) send({ t: 'zHostChange', host: myCode, epoch: match.hostEpoch });
+        }
+      }
+    }
     else if (match?.br) { if (match.codes.includes(code)) brDrop(code); }
     else if (match?.online && match.code === code) opponentLeft();
     if (party?.leader && code !== myCode) {
@@ -6326,18 +6578,37 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     invited.delete(code);
     requests = requests.filter((r) => !(r.type === 'invito' && r.code === code));
   }
+  function lost(code) {
+    const inActiveMatch = !!(match?.online && (match.codes?.includes(code) || match.code === code || match.hostCode === code));
+    if (!inActiveMatch) return finalizeLost(code);
+    if (reconnecting.has(code)) return;
+    const state = { attempt: 0, timer: null, poll: null };
+    reconnecting.set(code, state);
+    const delays = [600, 1000, 1600, 2300, 3200, 4500, 6000, 7000];
+    const retry = () => {
+      if (!reconnecting.has(code)) return;
+      if (online(code)) return clearReconnect(code);
+      if (++state.attempt > delays.length) { clearReconnect(code); return finalizeLost(code); }
+      if (peer && !peer.destroyed && !netReady) { try { peer.reconnect(); } catch (_) {} }
+      if (netReady && peer && myCode < code) { try { const c = peer.connect(NET_PREFIX + code, { reliable: true }); wire(c); } catch (_) {} }
+      state.timer = setTimeout(retry, delays[state.attempt - 1]);
+    };
+    state.timer = setTimeout(retry, delays[0]);
+  }
 
   function brDrop(code) {
     const gone = bots.find((e) => e.isRemote && e.netCode === code);
-    if (gone) { gone.hp = 0; gone.shield = 0; }
-    const wasHost = !match.host && code === match.code;
+    if (gone) { gone.hp = 0; gone.shield = 0; gone.left = true; if (BR?.cards) BR.cards = BR.cards.filter((c) => c.who !== gone); }
+    const wasHost = !match.host && code === (match.hostCode || match.code);
     match.codes = match.codes.filter((c) => c !== code);
     match.roster = match.roster.filter((r) => r.code !== code);
     if (wasHost) {
-      match.code = match.roster[0].code;
-      if (match.code === myCode) {
-        match.host = true; match.code = match.codes[0] || '';
-        bots.forEach((e) => { if (e.isBot) { e.netControlled = false; e.nx = e.ny = undefined; } });
+      const elected = match.roster[0]?.code || '';
+      if (elected) {
+        match.hostCode = elected; match.hostEpoch = (match.hostEpoch || 0) + 1;
+        match.host = elected === myCode; match.code = match.host ? (match.codes[0] || '') : elected;
+        bots.forEach((e) => { if (e.isBot) { e.netControlled = !match.host; e.nx = e.nx ?? e.x; e.ny = e.ny ?? e.y; } });
+        if (match.host) { send({ t: 'brHostChange', host: myCode, epoch: match.hostEpoch }); sendBRWorldSnapshot(); }
       }
     }
     finishZoneIfAlone();
@@ -6360,8 +6631,10 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       peers.set(code, prof);
       if (f && (f.name !== prof.name || f.skin !== prof.skin)) { f.name = prof.name; f.skin = prof.skin; saveFriends(); }
     }
-    const inMatch = match?.online && (match.codes ? match.codes.includes(code) : match.code === code);
+    const inMatch = match?.online && (match.codes ? match.codes.includes(code) || (match.br && code === match.hostCode) : match.code === code);
     if (inMatch) match.lastSeen = performance.now();
+    if (m.t === 'brHostChange' && match?.br && /^[A-Z0-9]{6}$/.test(String(m.host || '')) && match.roster.some((r) => r.code === m.host) && Number.isFinite(+m.epoch) && +m.epoch > (match.hostEpoch || 0)) { match.hostCode = m.host; match.code = m.host; match.hostEpoch = Math.round(num(m.epoch, 0, 1e9)); match.host = m.host === myCode; return; }
+    if (m.t === 'zHostChange' && match?.multi && /^[A-Z0-9]{6}$/.test(String(m.host || '')) && match.roster.some((r) => r.code === m.host) && Number.isFinite(+m.epoch) && +m.epoch > (match.hostEpoch || 0)) { match.hostCode = m.host; match.code = m.host; match.hostEpoch = Math.round(num(m.epoch, 0, 1e9)); match.host = m.host === myCode; bots.forEach((entry) => { if (entry.isBot) entry.netControlled = !match.host; }); return; }
     const ask = (type) => { if (!requests.some((r) => r.type === type && r.code === code)) requests.push({ type, code }); };
 
     if (m.t === 'freq') { if (friendOf(code)) tx(code, { t: 'facc', p: myProfile() }); else ask('amico'); }
@@ -6371,9 +6644,9 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     else if (m.t === 'inv' && friendOf(code)) ask('invito');
     else if (m.t === 'invacc') {
       if (!invited.delete(code) || match || (party && !party.leader)) return tx(code, { t: 'leaveparty' });
-      if (!party) party = { code: myCode, leader: true, members: [{ code: myCode, profile: cleanProfile(myProfile()) }] };
+      if (!party) party = { code: myCode, leader: true, members: [{ code: myCode, ready: false, profile: cleanProfile(myProfile()) }] };
       if (party.members.some((member) => member.code === code) || party.members.length >= PARTY_LIMIT) return tx(code, { t: 'leaveparty' });
-      party.members.push({ code, profile: cleanProfile(m.p || {}) });
+      party.members.push({ code, ready: false, profile: cleanProfile(m.p || {}) });
       syncParty(); soon(`${nameOf(code)} È NEL TUO GRUPPO (${party.members.length}/${PARTY_LIMIT})`);
     }
     else if (m.t === 'invrej') { invited.delete(code); soon(`${nameOf(code)} HA RIFIUTATO L'INVITO`); }
@@ -6384,8 +6657,11 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       } else if (party?.code === code) { party = null; soon(`${nameOf(code)} HA LASCIATO IL GRUPPO`); }
     }
     else if (m.t === 'partyEnd' && party?.code === code && !party.leader) { party = null; soon('IL LEADER HA CHIUSO IL GRUPPO'); }
+    else if (m.t === 'partyReady' && party?.leader && party.members.some((member) => member.code === code)) {
+      const member = party.members.find((entry) => entry.code === code); member.ready = !!m.ready; syncParty();
+    }
     else if (m.t === 'partySync' && party && !party.leader && party.code === code && m.host === code && Array.isArray(m.roster)) {
-      party.members = m.roster.slice(0, PARTY_LIMIT).map((member) => ({ code: String(member.code), profile: cleanProfile(member.profile || {}) }));
+      party.members = m.roster.slice(0, PARTY_LIMIT).map((member) => ({ code: String(member.code), ready: !!member.ready, profile: cleanProfile(member.profile || {}) }));
       party.members.forEach((member) => { if (member.code !== myCode) ensurePeer(member.code).catch(() => {}); });
     }
     else if (m.t === 'zoneJoin') {
@@ -6413,11 +6689,11 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     }
     else if (m.t === 'partyStart') {
       if (party && !party.leader && party.code === code && Array.isArray(m.roster)) {
-        party.members = m.roster.slice(0, PARTY_LIMIT).map((member) => ({ code: String(member.code), profile: cleanProfile(member.profile || {}) }));
+        party.members = m.roster.slice(0, PARTY_LIMIT).map((member) => ({ code: String(member.code), ready: !!member.ready, profile: cleanProfile(member.profile || {}) }));
         startMultiZone(m.roster, !!m.zb, m.zoneConfig);
       }
     }
-    else if (m.t === 'bye') { const c = conns.get(code); conns.delete(code); lost(code); if (c) c.close(); }
+    else if (m.t === 'bye') { const c = conns.get(code); conns.delete(code); clearReconnect(code); finalizeLost(code); if (c) c.close(); }
     // ricerca avversario
     else if (m.t === 'mm') {
       if (search && !search.found && search.mode === m.mode) { foundOpponent(code, true, m.p); tx(code, { t: 'mmok', p: myProfile() }); }
@@ -6451,19 +6727,67 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     if (m.t === 'ping') { const q = bots.find((b) => b.netCode === code); if (q) q.ping = { x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H) }; return; }
     if (match?.br) {
       const remote = bots.find((entry) => entry.isRemote && entry.netCode === code);
+      if (m.t === 'brWorldRequest' && match.host && remote) { sendBRWorldSnapshot(code); return; }
+      if (m.t === 'brChest' && match.host && remote && BR) {
+        const index = Math.round(num(m.i, -1, BR.chests.length - 1)), chest = BR.chests[index];
+        if (chest && !chest.open && remote.hp > 0 && dist(remote, chest) < 72) { openChest(remote, chest); sendBRInventory(code, remote); sendBRWorldSnapshot(); }
+        return;
+      }
+      if (m.t === 'brLootTake' && match.host && remote && BR) {
+        const item = BR.loot.find((entry) => !entry.taken && entry.id === String(m.id || ''));
+        let ok = false;
+        if (item && remote.hp > 0 && !remote.bus && remote.air <= 0 && dist(remote, item) < 42) {
+          if (m.swap && Number.isInteger(+m.replace) && +m.replace > 0 && remote.loadout.includes(+m.replace) && !remote.loadout.includes(item.weapon)) {
+            const oldWeapon = +m.replace, slotIndex = remote.loadout.indexOf(oldWeapon);
+            addBRLoot(lootItem(remote, oldWeapon, remote.x, remote.y + 8));
+            remote.loadout[slotIndex] = item.weapon; remote.slot = item.weapon; remote.weaponRarity ||= {}; remote.weaponRarity[item.weapon] = item.rarity;
+            remote.ammo[item.weapon] = item.ammo ?? STACK[item.weapon]?.n ?? WEAPONS[item.weapon].mag; remote.reloadTimer = 0; remote.drink = null;
+            item.taken = true; ok = true; sendBRInventory(code, remote);
+          } else if (!m.swap && canTake(remote, item.weapon)) {
+            ok = giveBRLoot(remote, item.weapon, item.rarity, item.ammo);
+            if (ok) { item.taken = true; sendBRInventory(code, remote); }
+          }
+        }
+        tx(code, { t: 'brLootAck', id: String(m.id || ''), ok }); sendBRWorldSnapshot(); return;
+      }
+      if (m.t === 'brWorld' && !match.host && code === (match.hostCode || match.code) && BR && Number.isFinite(+m.seq) && +m.seq > (BR.worldSeq || 0)) {
+        BR.worldSeq = Math.round(num(m.seq, 0, 1e9)); BR.t = num(m.tick, BR.t, 1e6);
+        if (m.zone && Number.isFinite(+m.zone.x) && Number.isFinite(+m.zone.y) && Number.isFinite(+m.zone.r)) zone = { x: num(m.zone.x, 0, ARENA_W), y: num(m.zone.y, 0, ARENA_H), r: num(m.zone.r, 1, ARENA_W), t: num(m.zone.t, 0, 1e6) };
+        if (Array.isArray(m.chests)) m.chests.slice(0, BR.chests.length).forEach((open, i) => { BR.chests[i].open = !!open; });
+        if (Array.isArray(m.loot)) {
+          const pending = new Map((BR.loot || []).filter((item) => item.pendingBy).map((item) => [item.id, item.pendingBy]));
+          BR.loot = m.loot.slice(0, 120).filter((item) => item && typeof item.id === 'string' && Number.isInteger(+item.weapon) && +item.weapon >= 0 && +item.weapon < WEAPONS.length && Number.isFinite(+item.x) && Number.isFinite(+item.y)).map((item) => ({ id: item.id.slice(0, 64), x: num(item.x, 0, ARENA_W), y: num(item.y, 0, ARENA_H), weapon: Math.round(num(item.weapon, 0, WEAPONS.length - 1)), rarity: BR_RARITIES.some((r) => r.id === item.rarity) ? item.rarity : 'COMUNE', ammo: item.ammo == null ? null : Math.round(num(item.ammo, 0, 999)), pendingBy: pending.get(item.id), taken: false }));
+        }
+        if (Array.isArray(m.vans)) BR.vans = m.vans.slice(0, 3).filter((v) => v && Number.isFinite(+v.x) && Number.isFinite(+v.y)).map((v) => ({ x: num(v.x, 0, ARENA_W), y: num(v.y, 0, ARENA_H) }));
+        BR.airdrop = m.airdrop && Number.isFinite(+m.airdrop.x) && Number.isFinite(+m.airdrop.y) ? { ...m.airdrop, x: num(m.airdrop.x, 0, ARENA_W), y: num(m.airdrop.y, 0, ARENA_H), fall: num(m.airdrop.fall, 0, 20), weapon: Math.round(num(m.airdrop.weapon, 0, WEAPONS.length - 1)), opened: !!m.airdrop.opened, landed: !!m.airdrop.landed } : null;
+        BR.event = m.event && Number.isFinite(+m.event.x) && Number.isFinite(+m.event.y) ? { ...m.event, x: num(m.event.x, 0, ARENA_W), y: num(m.event.y, 0, ARENA_H), time: num(m.event.time, 0, 60) } : null;
+        return;
+      }
+      if (m.t === 'brInventory' && !match.host && code === (match.hostCode || match.code)) {
+        if (Array.isArray(m.loadout)) me.loadout = [...new Set(m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length))].slice(0, 6);
+        me.slot = Math.round(num(m.slot, me.slot || 0, WEAPONS.length - 1));
+        if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) me.ammo[i] = Math.round(num(v, 0, 999)); });
+        if (m.rarity && typeof m.rarity === 'object') { me.weaponRarity = {}; Object.entries(m.rarity).slice(0, 6).forEach(([i, rarity]) => { if (BR_RARITIES.some((r) => r.id === rarity)) me.weaponRarity[i] = rarity; }); }
+        return;
+      }
+      if (m.t === 'brLootAck' && !match.host && code === (match.hostCode || match.code) && BR) { const item = BR.loot.find((entry) => entry.id === String(m.id || '')); if (item) { if (m.ok) item.taken = true; else delete item.pendingBy; } return; }
       if (m.t === 'brState' && remote) {
+        if (Number.isFinite(+m.seq) && +m.seq <= (remote.netSeq || 0)) return;
+        if (Number.isFinite(+m.seq)) remote.netSeq = Math.round(num(m.seq, 0, 1e9));
         remote.nx = num(m.x, 0, ARENA_W); remote.ny = num(m.y, 0, ARENA_H);
-        remote.angle = num(m.a, -10, 10); remote.hp = num(m.hp, 0, 100); remote.shield = num(m.sh, 0, 100);
+        remote.use = !!m.use; remote.angle = num(m.a, -10, 10); remote.hp = num(m.hp, 0, 100); remote.shield = num(m.sh, 0, 100);
         remote.slot = Math.round(num(m.sl, 0, WEAPONS.length - 1)); remote.air = num(m.air, 0, 1); remote.bus = !!m.bus;
         remote.jumpT = num(m.j, 0, JUMP_TIME); remote.danceT = num(m.dance, 0, 99); remote.move = Math.round(num(m.move, 0, MOVES.length - 1));
-        remote.loadout = Array.isArray(m.loadout) ? m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6) : remote.loadout;
+        remote.loadout = Array.isArray(m.loadout) ? [...new Set(m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length))].slice(0, 6) : remote.loadout;
+        if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) remote.ammo[i] = Math.round(num(v, 0, 999)); });
+        if (m.rarity && typeof m.rarity === 'object') Object.entries(m.rarity).slice(0, 6).forEach(([i, rarity]) => { if (BR_RARITIES.some((r) => r.id === rarity)) { remote.weaponRarity ||= {}; remote.weaponRarity[i] = rarity; } });
         remote.pet = Math.round(num(m.pet, 0, PETS.length - 1)); remote.mats = Math.round(num(m.mats, 0, 999));
-        if (BR && Number.isFinite(+m.brT)) BR.t = num(m.brT, BR.t, 10000);
-        if (zone && m.zone && !match.host && code === match.code) { zone.x = num(m.zone.x, zone.x, ARENA_W); zone.y = num(m.zone.y, zone.y, ARENA_H); zone.r = num(m.zone.r, zone.r, ARENA_W); zone.t = num(m.zone.t, zone.t, 1e6); }
+        if (BR && Number.isFinite(+m.brT) && !match.host && code === (match.hostCode || match.code)) BR.t = num(m.brT, BR.t, 10000);
+        if (zone && m.zone && !match.host && code === (match.hostCode || match.code)) { zone.x = num(m.zone.x, zone.x, ARENA_W); zone.y = num(m.zone.y, zone.y, ARENA_H); zone.r = num(m.zone.r, zone.r, ARENA_W); zone.t = num(m.zone.t, zone.t, 1e6); }
         finishZoneIfAlone(); return;
       }
       if (m.t === 'brHit' && gameState === 'playing') { shotKey = netShot(code, m.s); zoneHit(me, num(m.d, 0, 100), !!m.c, remote || null, !!m.storm); shotKey = 0; return; }
-      if (m.t === 'brElim' && remote) { remote.hp = 0; remote.shield = 0; if (m.killer === myCode) stat('k'); finishZoneIfAlone(); return; }
+      if (m.t === 'brElim' && remote) { if (Number.isFinite(+m.x)) remote.x = num(m.x, 0, ARENA_W); if (Number.isFinite(+m.y)) remote.y = num(m.y, 0, ARENA_H); if (Array.isArray(m.loadout)) remote.loadout = m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6); if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) remote.ammo[i] = Math.round(num(v, 0, 999)); }); remote.hp = 0; remote.shield = 0; if (match.host) dropLoot(remote); if (m.killer === myCode) stat('k'); sendBRWorldSnapshot(); finishZoneIfAlone(); return; }
       if (m.t === 'brLeave' || m.t === 'leave') return brDrop(code);
       if (m.t === 'brBotState' && !match.host && Array.isArray(m.bots)) {
         m.bots.slice(0, 23).forEach((state) => {
@@ -6473,7 +6797,9 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
           ent.hp = num(state.hp, 0, 100); ent.shield = num(state.sh, 0, 100); ent.air = num(state.air, 0, 1); ent.bus = !!state.bus;
           ent.slot = Math.round(num(state.sl, 0, WEAPONS.length - 1)); ent.jumpT = num(state.j, 0, JUMP_TIME);
           ent.danceT = num(state.dance, 0, 99); ent.move = Math.round(num(state.move, 0, MOVES.length - 1));
-          ent.loadout = Array.isArray(state.loadout) ? state.loadout.slice(0, 6) : ent.loadout; ent.pet = Math.round(num(state.pet, 0, PETS.length - 1));
+          ent.loadout = Array.isArray(state.loadout) ? state.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6) : ent.loadout;
+          if (Array.isArray(state.ammo)) state.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) ent.ammo[i] = Math.round(num(v, 0, 999)); });
+          ent.pet = Math.round(num(state.pet, 0, PETS.length - 1));
           if (wasAlive && ent.hp <= 0) drones.push({ x: ent.x, y: ent.y, t: 0, skin: ent.skin });
         });
         finishZoneIfAlone(); return;
@@ -6486,6 +6812,21 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
         return;
       }
       if (m.t === 'brBotElim') { stat('k'); return; }
+      if (m.t === 'brCards' && !match.host && code === (match.hostCode || match.code) && BR && Array.isArray(m.c)) {
+        // Le coordinate inviate dall'host sono autorevoli per tutti i partecipanti.
+        if (Array.isArray(m.v)) {
+          const vans = m.v.slice(0, 3)
+            .filter((v) => v && Number.isFinite(+v.x) && Number.isFinite(+v.y))
+            .map((v) => ({ x: num(v.x, 0, ARENA_W), y: num(v.y, 0, ARENA_H) }));
+          if (vans.length === 3) BR.vans = vans;
+        }
+        BR.cards = m.c.slice(0, 30).map((c) => ({
+          x: num(c.x, 0, ARENA_W), y: num(c.y, 0, ARENA_H),
+          who: byId(String(c.who)), by: byId(String(c.by)), t: num(c.t, 0, 3),
+        })).filter((c) => c.who);
+        return;
+      }
+      if (m.t === 'brRevive' && !match.host && code === (match.hostCode || match.code) && BR && me.hp <= 0) { comeBack(me, { x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H) }); return; }
       if (m.t === 'brRemoveBuild' && !match.host) { const piece = builds.get(String(m.k)); if (piece?.owner === 'bot') removeBuild(piece); return; }
     }
     if (match?.multi) {
@@ -6599,21 +6940,30 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   }
 
   const netShot = (who, s) => Number(s) ? `${who}:${Number(s)}` : 0;
-  let lastSent = 0, lastBotState = 0;
+  let lastSent = 0, lastBotState = 0, lastWorldState = 0, brStateSeq = 0;
   function sendState(now) {
     if (!match?.online || now - lastSent < 33) return;
     lastSent = now;
     if (match.br) {
-      send({ t: 'brState', x: player.x, y: player.y, a: player.angle, sl: player.slot, hp: player.hp, sh: player.shield,
+      send({ t: 'brState', seq: ++brStateSeq, x: player.x, y: player.y, a: player.angle, sl: player.slot, hp: player.hp, sh: player.shield,
         air: player.air, bus: player.bus, j: Math.max(0, player.jumpT), dance: player.danceT || 0, move: player.move || 0,
-        loadout: player.loadout || [0], pet: P.pet || 0, mats: player.mats || 0, brT: BR?.t || 0,
-        zone: zone ? { x: zone.x, y: zone.y, r: zone.r, t: zone.t } : null });
+        loadout: (player.loadout || [0]).slice(0, 6), ammo: Array.from(player.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null),
+        rarity: player.weaponRarity || {}, pet: P.pet || 0, mats: player.mats || 0, brT: BR?.t || 0,
+        zone: zone ? { x: zone.x, y: zone.y, r: zone.r, t: zone.t } : null, use: !!keys.KeyG });
       if (match.host && now - lastBotState > 100) {
         lastBotState = now;
+        if (rebootOn()) send({
+          t: 'brCards',
+          // Invia anche i furgoni: ogni client deve disegnarli e usarli alle stesse coordinate.
+          v: (BR.vans || []).map((v) => ({ x: v.x, y: v.y })),
+          c: (BR.cards || []).map((c) => ({ x: c.x, y: c.y, who: rid(c.who), by: rid(c.by), t: c.t || 0 })),
+        });
         send({ t: 'brBotState', bots: bots.filter((ent) => ent.isBot && !ent.isRemote).map((ent) => ({
           id: ent.brBotId, x: ent.x, y: ent.y, a: ent.angle, hp: ent.hp, sh: ent.shield, air: ent.air, bus: ent.bus,
-          sl: ent.slot, j: Math.max(0, ent.jumpT), dance: ent.danceT || 0, move: ent.move || 0, loadout: ent.loadout || [0], pet: ent.pet || 0,
+          sl: ent.slot, j: Math.max(0, ent.jumpT), dance: ent.danceT || 0, move: ent.move || 0, loadout: (ent.loadout || [0]).slice(0, 6),
+          ammo: Array.from(ent.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null), pet: ent.pet || 0,
         })) });
+        if (now - lastWorldState > 300) { lastWorldState = now; sendBRWorldSnapshot(); }
       }
       return;
     }
@@ -6685,7 +7035,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     else {
       if (!online(code)) return soon('L\u2019INVITO NON È PIÙ VALIDO');
       cancelSearch(); leaveParty();
-      party = { code, leader: false, members: [{ code, profile: cleanProfile(peers.get(code) || {}) }, { code: myCode, profile: cleanProfile(myProfile()) }] };
+      party = { code, leader: false, members: [{ code, ready: false, profile: cleanProfile(peers.get(code) || {}) }, { code: myCode, ready: false, profile: cleanProfile(myProfile()) }] };
       lobbyTab = 'LOBBY'; picking = false; dance = -1; adding = null;
       tx(code, { t: 'invacc', p: myProfile() });
     }
@@ -6719,7 +7069,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       gameMode = 'zone'; zeroBuild = !!zb; P.ranked = false; difficulty = 'normal';
       match = { online: true, multi: true, code: cleanRoster.find((member) => member.code !== myCode)?.code || '',
         codes: cleanRoster.map((member) => member.code).filter((code) => code !== myCode), roster: cleanRoster,
-        zoneConfig: zoneConfig || zoneConfigFor(cleanRoster), hostCode: cleanRoster[0].code,
+        zoneConfig: zoneConfig || zoneConfigFor(cleanRoster), hostCode: cleanRoster[0].code, hostEpoch: 0,
         round: 1, host: cleanRoster[0].code === myCode, prev };
       enterMatch();
     }).catch(() => soon('IMPOSSIBILE COLLEGARE TUTTI I GIOCATORI: RIPROVA'));
@@ -6742,6 +7092,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       if (party) {
         if (!party.leader) return soon('SOLO IL LEADER PUÒ AVVIARE LA PARTITA');
         const roster = party.members.slice(0, PARTY_LIMIT), others = roster.filter((r) => r.code !== myCode);
+        if (!roster.every((r) => r.ready)) return soon('TUTTI I GIOCATORI DEVONO ESSERE PRONTI');
         if (!others.length || others.some((r) => !online(r.code))) return soon('UN GIOCATORE DEL GRUPPO È OFFLINE');
         const seed = Math.floor(Math.random() * 0x7fffffff), count = 18 + Math.floor(Math.random() * 13), rk = !!P.brRanked;
         others.forEach((r) => tx(r.code, { t: 'brParty', roster, seed, count, rk, sz: teamSize }));
@@ -6755,6 +7106,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       if (!party.leader) return soon('SOLO IL LEADER PUÒ AVVIARE LA PARTITA');
       const roster = party.members?.slice(0, PARTY_LIMIT) || [];
       const others = roster.filter((member) => member.code !== myCode);
+      if (!roster.every((member) => member.ready)) return soon('TUTTI I GIOCATORI DEVONO ESSERE PRONTI');
       if (!others.length || others.some((member) => !online(member.code))) return soon('UN GIOCATORE DEL GRUPPO È OFFLINE');
       if (gameMode === 'zone') {
         const config = zoneConfigFor(roster);
@@ -6904,7 +7256,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     const roster = list || (host ? [mine, his] : [his, mine]);
     const codes = roster.map((r) => r.code).filter((c) => c !== myCode);
     if (host) code = codes[0];
-    match = { online: true, br: true, size: size || teamSize, roster, codes, code, host, round: 1, prev, lastSeen: performance.now(),
+    match = { online: true, br: true, size: size || teamSize, roster, codes, code, host, hostCode: host ? myCode : code, hostEpoch: 0, round: 1, prev, lastSeen: performance.now(),
       brSeed: Number(seed) >>> 0, brCount: clamp(Math.round(Number(count) || 20), 18, 30), opp };
     enterMatch();
   }
@@ -7186,8 +7538,10 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       drawCharacter(ctx, x, y, skinCopy(prof.skin), 0, player.animT, 2.8, false, true, null, looks(prof));
       const right = nameTag(`${member.code === party.code ? '★ ' : ''}${prof.name}`, prof.dev, x, y - 92, 9, member.dance >= 0 ? '#fde047' : '#fff', 'center', 76);
       drawRank(right + 6, y - 94, 0.32, prof.rank);
+      label(member.ready ? 'PRONTO' : 'IN ATTESA', x, y + 18, 8, member.ready ? '#4ade80' : '#fbbf24');
     });
-    label(`GRUPPO ${partyMembers().length}/${PARTY_LIMIT}`, 420, 252, 9, '#fde047');
+    const myReady = !!partyMembers().find((member) => member.code === myCode)?.ready;
+    label(`TU: ${myReady ? 'PRONTO' : 'NON PRONTO'}  ·  GRUPPO ${partyMembers().length}/${PARTY_LIMIT}`, 420, 252, 8, myReady ? '#4ade80' : '#fde047');
     button(LEAVE_PARTY_BTN, 'ESCI DAL GRUPPO', 7, '#b91c1c', '#fff');
   }
   // ritorna true se il click è stato usato da icona, avvisi o ricerca
