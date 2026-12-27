@@ -43,6 +43,20 @@
   }
   /* ===== TELEFONO: comandi a schermo (attivi solo con html.mobile) ===== */
   #touch, #touchField, #turn { display: none; }
+  /* Pulsante desktop per entrare/uscire dallo schermo intero: angolo in basso a destra,
+     lontano da minimappa, barre vita e inventario; discreto finché non serve. */
+  #fullscreenBtn {
+    position: fixed; right: 14px; bottom: 14px; z-index: 8;
+    display: grid; place-items: center; width: 36px; height: 36px;
+    padding: 0; border: 1px solid rgba(255,255,255,.24); border-radius: 9px;
+    background: rgba(8,20,45,.52); color: #fff; cursor: pointer;
+    opacity: .48; transition: opacity .15s, background .15s, transform .15s;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #fullscreenBtn:hover, #fullscreenBtn:focus-visible { opacity: 1; background: rgba(22,80,255,.92); transform: translateY(-1px); }
+  #fullscreenBtn:focus-visible { opacity: 1; outline: 3px solid #ffff00; outline-offset: 3px; }
+  #fullscreenBtn svg { display: block; width: 19px; height: 19px; fill: currentColor; pointer-events: none; }
+  #fullscreenBtn[hidden], .mobile #fullscreenBtn { display: none; }
   .mobile, .mobile body { overscroll-behavior: none; -webkit-touch-callout: none; -webkit-text-size-adjust: 100%; }
   /* lo schermo del telefono è più largo di 16:9: si allarga un po', senza deformare troppo i personaggi */
   .mobile #gameCanvas, .mobile #gameTextCanvas {
@@ -235,6 +249,9 @@
 <body>
 <canvas id="gameCanvas"></canvas>
 <canvas id="gameTextCanvas" aria-hidden="true"></canvas>
+<button type="button" id="fullscreenBtn" aria-label="Attiva schermo intero" title="Schermo intero">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v2H5v5H3zm11 0h7v7h-2V5h-5zM3 14h2v5h5v2H3zm16 0h2v7h-7v-2h5z"/></svg>
+</button>
 <div id="touch"></div>
 <input id="touchField" hidden autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" />
 <div id="turn">
@@ -3459,7 +3476,8 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       hp: 100, shield: 100, stamina: 100, dashTimer: 0, dashCd: 0,
       skin, isBot, slot: 1, jumpT: 0,
       ammo: [Infinity, 5, 30, Infinity, 25, Infinity, Infinity, 0, 5, 3, 3, 6, 3, 0, 0, 0, 0, 0, 0, 0],
-      fireCd: 0, reloadTimer: 0, hitFlash: 0, animT: 0, walking: false,
+      fireCd: 0, reloadTimer: 0, reloadDuration: 0, reloadSlot: -1, reloadDoneAt: 0,
+      fireAnim: 0, muzzleFlash: 0, hitFlash: 0, animT: 0, walking: false,
       aiState: 'approach', aiTimer: 0, aiStrafe: 1, buildCd: 0
     };
   }
@@ -4372,6 +4390,14 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     textCtx.restore();
   }
 
+  function beginReload(ent, weapon = WEAPONS[ent.slot]) {
+    if (!weapon || !(weapon.reload > 0) || ent.reloadTimer > 0) return;
+    ent.reloadTimer = weapon.reload;
+    ent.reloadDuration = weapon.reload;
+    ent.reloadSlot = ent.slot;
+    ent.reloadDoneAt = 0;
+  }
+
   function fireWeapon(ent) {
     const w = WEAPONS[ent.slot];
     if (ent.act) return; // il bot sta usando impulso o razzo
@@ -4394,6 +4420,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (w.id === 'rampino' || w.id === 'razzo') {
       if (ent.ammo[ent.slot] <= 0) return;
       ent.ammo[ent.slot]--; ent.fireCd = w.rate;
+      ent.fireAnim = 1; ent.muzzleFlash = 0.09;
       const d = ent === me ? Math.hypot(worldX() - ent.x, worldY() - ent.y) : 320;
       const tx = ent.x + Math.cos(ent.angle) * d, ty = ent.y + Math.sin(ent.angle) * d; // meta del rampino
       if (w.id === 'razzo') {
@@ -4426,8 +4453,9 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       }
       return;
     }
-    if (ent.ammo[ent.slot] <= 0) { ent.reloadTimer = w.reload; return; }
+    if (ent.ammo[ent.slot] <= 0) { beginReload(ent, w); return; }
     ent.ammo[ent.slot]--; ent.fireCd = w.rate;
+    ent.fireAnim = 1; ent.muzzleFlash = 0.075;
     const isBotShot = ent !== player || !!ent.isBot;
     const aimedHead = !isBotShot && !MOBILE ? headUnderCursor() : null;
     const luckyHead = isBotShot ? Math.random() < (BOT_HEAD_CHANCE[difficulty] ?? 0.1) : MOBILE && Math.random() < TOUCH_HEAD_CHANCE;
@@ -4455,7 +4483,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (match?.multi && match.host && ent.isBot && !ent.isRemote) {
       send({ t: 'zbotshot', id: ent.netBotId, c: isCrit, l: bullets.slice(-w.pellets).map((b) => [b.x, b.y, b.vx, b.vy, b.range]) });
     }
-    if (ent.ammo[ent.slot] === 0) ent.reloadTimer = w.reload;
+    if (ent.ammo[ent.slot] === 0) beginReload(ent, w);
   }
 
   // Se urti lo spigolo di un'apertura, scivola dentro
@@ -4502,6 +4530,8 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
     if (ent.dashCd > 0) ent.dashCd -= dt;
     if (ent.dashTimer <= 0) ent.stamina = Math.min(100, ent.stamina + 28 * dt);
     if (ent.fireCd > 0) ent.fireCd -= dt;
+    if (ent.fireAnim > 0) ent.fireAnim = Math.max(0, ent.fireAnim - dt * 8);
+    if (ent.muzzleFlash > 0) ent.muzzleFlash = Math.max(0, ent.muzzleFlash - dt);
     if (ent.drink) {
       const stop = ent.hp <= 0 || ent.slot !== ent.drink.slot || (!ent.isBot && (buildMode || dance >= 0));
       if (stop) ent.drink = null;
@@ -4522,7 +4552,16 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       }
     }
     if (ent.hitFlash > 0) ent.hitFlash -= dt;
-    if (ent.reloadTimer > 0) { ent.reloadTimer -= dt; if (ent.reloadTimer <= 0) ent.ammo[ent.slot] = WEAPONS[ent.slot].mag; }
+    if (ent.reloadTimer > 0) {
+      ent.reloadTimer = Math.max(0, ent.reloadTimer - dt);
+      if (ent.reloadTimer <= 0) {
+        const slot = Number.isInteger(ent.reloadSlot) && ent.reloadSlot >= 0 ? ent.reloadSlot : ent.slot;
+        ent.ammo[slot] = WEAPONS[slot].mag;
+        ent.reloadDuration = 0;
+        ent.reloadDoneAt = performance.now();
+        if (ent === player) spawnFloat(ent.x, ent.y - 28, 'RICARICATO!', '#4ade80');
+      }
+    }
   }
 
   // con poca vita o scudo il bot resta in cura finché non è di nuovo in forze
@@ -7183,12 +7222,21 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   function drawHeld(ent, angle) {
     const i = ent.slot, building = ent === player ? buildMode : !!ent.building;
     const pick = ent === player ? PICKS[pickIdx] : ent.pick;
-    const t = ent.fireCd > 0 ? Math.min(1, ent.fireCd / WEAPONS[i].rate) : 0; // 1 = appena usata
+    const weapon = WEAPONS[i];
+    const t = ent.fireCd > 0 ? Math.min(1, ent.fireCd / weapon.rate) : 0; // 1 = appena usata
+    const reloading = !building && ent.reloadTimer > 0 && ent.reloadSlot === i && weapon.reload > 0;
+    const reloadP = reloading ? clamp(1 - ent.reloadTimer / Math.max(0.01, ent.reloadDuration || weapon.reload), 0, 1) : 0;
+    const recoil = clamp(ent.fireAnim || 0, 0, 1);
     const left = Math.cos(angle) < 0;
     ctx.save();
     ctx.translate(...handSway(ent)); // mani e arma si muovono camminando
     ctx.rotate(angle);
     if (left) ctx.scale(1, -1);
+    // Durante la ricarica l'arma si abbassa e ruota; allo sparo arretra per il rinculo.
+    if (reloading) {
+      ctx.translate(-recoil * 2.5, 1 + Math.sin(reloadP * Math.PI) * 3.5);
+      ctx.rotate(Math.sin(reloadP * Math.PI) * 0.11);
+    } else if (recoil > 0) ctx.translate(-recoil * 2.5, recoil * 0.7);
     if (!building && i === 0 && t > 0) {
       const now = (0.5 - t) * 2.6, from = Math.max(-1.3, now - 1.7), fade = Math.min(1, t * 3);
       ctx.save(); ctx.lineCap = 'round'; ctx.shadowColor = '#7df3ff'; ctx.shadowBlur = 8;
@@ -7214,6 +7262,28 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       drawWeaponShape(i, ent.skin, pick || null);
       if (i === 0 && ent.skin.id === 'scream' && !pick?.shape) ctx.scale(1, -1);
     }
+    // Caricatore che scende, resta fuori per un istante e viene reinserito.
+    if (reloading && i !== 0) {
+      const magOffset = reloadP < 0.28
+        ? (reloadP / 0.28) * 9
+        : reloadP < 0.66 ? 9
+        : (1 - (reloadP - 0.66) / 0.34) * 9;
+      ctx.save(); ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
+      box(-1, 4 + magOffset, 6, 8, '#111827');
+      box(0, 5 + magOffset, 4, 5, weapon.accent || '#64748b');
+      box(0, 4 + magOffset, 4, 1, '#e2e8f0');
+      ctx.restore();
+    }
+    // Lampo breve sulla canna quando viene sparato un proiettile.
+    if (ent.muzzleFlash > 0 && (weapon.speed > 0 || weapon.id === 'razzo' || weapon.id === 'rampino')) {
+      const flash = clamp(ent.muzzleFlash / 0.09, 0, 1);
+      ctx.save(); ctx.globalAlpha = flash; ctx.shadowColor = '#fbbf24'; ctx.shadowBlur = 12;
+      ctx.fillStyle = '#fff7cc'; ctx.beginPath();
+      ctx.moveTo(23, 0); ctx.lineTo(30, -4); ctx.lineTo(27, 0); ctx.lineTo(30, 4); ctx.lineTo(22, 2);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#f97316'; ctx.fillRect(22, -1, 5, 2);
+      ctx.restore();
+    }
     ctx.shadowBlur = 0;
     if (!building && i === 0) { // due mani sul manico
       [-15, -7].forEach((x) => { box(x - 1, -3, 7, 8, '#0b0b10'); box(x, -2, 5, 3, ent.skin.skin); box(x, 1, 5, 3, ent.skin.suit); });
@@ -7235,7 +7305,17 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       drawWeaponIcon(i, x + 18, y + 17);
       const ammo = player.ammo[i];
       label(Number.isFinite(ammo) ? ammo : i ? '∞' : '', x + 34, y + 34, 9, '#fff', 'right');
-      if (on && player.reloadTimer > 0 && wp.reload) box(x, y, 36, 36 * Math.min(1, player.reloadTimer / wp.reload), 'rgba(0,0,0,0.6)');
+      const slotReloading = on && player.reloadTimer > 0 && player.reloadSlot === i && wp.reload > 0;
+      if (slotReloading) {
+        const progress = clamp(1 - player.reloadTimer / Math.max(0.01, player.reloadDuration || wp.reload), 0, 1);
+        box(x, y, 36, 36 * (1 - progress), 'rgba(0,0,0,0.58)');
+        box(x + 2, y + 32, 32 * progress, 3, '#4ade80');
+        if (progress > 0.82) { ctx.shadowColor = '#4ade80'; ctx.shadowBlur = 8; box(x + 2, y + 32, 32 * progress, 2, '#bbf7d0'); ctx.shadowBlur = 0; }
+      }
+      if (on && player.reloadSlot === i && player.reloadDoneAt && performance.now() - player.reloadDoneAt < 420) {
+        box(x - 2, y - 2, 40, 2, '#4ade80'); box(x - 2, y + 38, 40, 2, '#4ade80');
+        box(x - 2, y - 2, 2, 40, '#4ade80'); box(x + 36, y - 2, 2, 40, '#4ade80');
+      }
       if (!MOBILE) label(pos + 1, x + 18, H - 5, 9);
     });
     const cur = player.ammo[player.slot];
@@ -7243,7 +7323,9 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     if (buildMode) return;
     ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 3;
     if (Number.isFinite(cur)) label(cur, INV_X - 16, H - 32, 20, '#fff', 'right');
-    label(player.reloadTimer > 0 ? 'RICARICA...' : HUD_NAMES[player.slot] || WEAPONS[player.slot].name, INV_X - 16, H - 19, 9, '#fff', 'right');
+    const isReloading = player.reloadTimer > 0 && player.reloadSlot === player.slot;
+    const justReloaded = player.reloadSlot === player.slot && player.reloadDoneAt && performance.now() - player.reloadDoneAt < 420;
+    label(isReloading ? 'RICARICA...' : justReloaded ? 'CARICATO!' : HUD_NAMES[player.slot] || WEAPONS[player.slot].name, INV_X - 16, H - 19, 9, isReloading ? '#fde68a' : justReloaded ? '#4ade80' : '#fff', 'right');
     ctx.shadowBlur = 0;
   }
 
@@ -9000,18 +9082,17 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   const layer = document.getElementById('touch'), field = document.getElementById('touchField');
   const isMenu = () => paused || gameState === 'lobby';
   const spectating = () => gameMode === 'zone' && player.hp <= 0;
-  // esegue un'azione come se si premesse il suo tasto
-  function press(action) {
-    const code = SET.binds[action] || action;
-    ['keydown', 'keyup'].forEach((type) => window.dispatchEvent(new KeyboardEvent(type, { code })));
-  }
   function goFullscreen() { // su iPhone il browser non lo permette: si gioca comunque
     const root = document.documentElement;
     const lock = () => { try { screen.orientation?.lock?.('landscape')?.catch?.(() => {}); } catch (_) {} };
     if (document.fullscreenElement || !root.requestFullscreen) return lock();
     root.requestFullscreen({ navigationUI: 'hide' }).then(lock, () => {});
   }
-
+  // esegue un'azione come se si premesse il suo tasto
+  function press(action) {
+    const code = SET.binds[action] || action;
+    ['keydown', 'keyup'].forEach((type) => window.dispatchEvent(new KeyboardEvent(type, { code })));
+  }
   function setupTouch() {
     const icon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="${d}"/></svg>`;
     const AIM_ICON = 'M11 1h2v3.1A8 8 0 0 1 19.900 11H23v2h-3.100A8 8 0 0 1 13 19.900V23h-2v-3.100A8 8 0 0 1 4.100 13H1v-2h3.100A8 8 0 0 1 11 4.100zM12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12zm0 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4z';
@@ -9218,6 +9299,27 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     on('t-map', 'on', showMap); on('stickAim', 'fire', T.fire);
   }
   if (MOBILE) setupTouch();
+
+  // Il pulsante resta disponibile su PC anche mentre il gioco è in esecuzione.
+  const fullscreenButton = document.getElementById('fullscreenBtn');
+  if (fullscreenButton) {
+    const enterIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v2H5v5H3zm11 0h7v7h-2V5h-5zM3 14h2v5h5v2H3zm16 0h2v7h-7v-2h5z"/></svg>';
+    const exitIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h2v6H5V7h4zM15 3h2v4h4v2h-6zM5 15h6v6H9v-4H5zm10 0h6v2h-4v4h-2z"/></svg>';
+    const updateFullscreenButton = () => {
+      const active = !!document.fullscreenElement;
+      fullscreenButton.innerHTML = active ? exitIcon : enterIcon;
+      fullscreenButton.setAttribute('aria-label', active ? 'Esci da schermo intero' : 'Attiva schermo intero');
+      fullscreenButton.title = active ? 'Esci da schermo intero (Esc)' : 'Schermo intero';
+    };
+    fullscreenButton.hidden = MOBILE || !document.documentElement.requestFullscreen;
+    fullscreenButton.addEventListener('click', () => {
+      if (document.fullscreenElement) {
+        try { document.exitFullscreen?.().catch?.(() => {}); } catch (_) {}
+      } else goFullscreen();
+    });
+    document.addEventListener('fullscreenchange', updateFullscreenButton);
+    updateFullscreenButton();
+  }
 
   // I proiettili avanzano a piccoli passi per non attraversare i muri sottili
   function bulletTouches(o, b) {
