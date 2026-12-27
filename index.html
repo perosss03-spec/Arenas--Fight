@@ -4398,7 +4398,7 @@ const SW = {"whoosh-short": "data:audio/wav;base64,UklGRpxgAABXQVZFZm10IBAAAAABA
       const tx = ent.x + Math.cos(ent.angle) * d, ty = ent.y + Math.sin(ent.angle) * d; // meta del rampino
       if (w.id === 'razzo') {
         rockets.push({ x: ent.x, y: ent.y, from: ent, a: ent.angle });
-        if (ent === player && match?.online && !match.br && !match.multi) send({ t: 'rocket', r: match.round, x: ent.x, y: ent.y, a: ent.angle });
+        if (ent === player && match?.online) send({ t: 'rocket', r: match.round, x: ent.x, y: ent.y, a: ent.angle });
       }
       else if (ent === me) grapple(ent, d);
       else ent.hook = { x: tx, y: ty };
@@ -5833,7 +5833,7 @@ ROSSO,#ef4444,punto ARANCIO,#fb923c,ics VIOLA,#c084fc,cerchio`.split(/\s+/).map(
     ctx.restore(); textCtx.restore();
     const th = SHOP_VIEW.h * SHOP_VIEW.h / (SHOP_VIEW.h + shopMax());
     box(556, SHOP_VIEW.y, 6, SHOP_VIEW.h, 'rgba(255,255,255,0.2)'); box(556, SHOP_VIEW.y + shopScroll / shopMax() * (SHOP_VIEW.h - th), 6, th, '#fff');
-    label('ROTELLA O FRECCE: SCORRI  ·  PARTITA +5 ★  KILL +5 ★  VITTORIA +25 ★', 320, 320, 8, '#fff');
+    label(MOBILE ? 'TRASCINA COL DITO: SCORRI  ·  PARTITA +5 ★  KILL +5 ★  VITTORIA +25 ★' : 'ROTELLA O FRECCE: SCORRI  ·  PARTITA +5 ★  KILL +5 ★  VITTORIA +25 ★', 320, 320, 8, '#fff');
   }
 
   // ===== ARMADIETTO: schermata principale =====
@@ -7773,7 +7773,13 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       .map((r) => ({ code: String(r.code || ''), profile: cleanProfile(r.profile || {}) }));
     if (list.length < 2 || !list.some((r) => r.code === myCode)) return;
     Promise.all(list.filter((r) => r.code !== myCode).map((r) => ensurePeer(r.code))).then(() => {
-      if (match?.br && (me.hp <= 0 || gameState !== 'playing')) leaveMatch();
+      // Il leader può riavviare il duo mentre il compagno è ancora vivo nella BR precedente.
+      // Il pacchetto brParty è già il segnale di cambio partita: si chiude solo lo stato locale,
+      // senza inviare un brLeave che potrebbe colpire la nuova sessione appena creata dal leader.
+      if (match?.br && party && !party.leader && party.code === list[0].code) {
+        closeBrEnd();
+        endMatch();
+      }
       if (match || gameState !== 'lobby') return;
       beginBattleRoyaleOnline(list[0].code, list[0].code === myCode, seed, count, null, list, ranked, size);
     }).catch(() => soon('IMPOSSIBILE COLLEGARE TUTTI I GIOCATORI: RIPROVA'));
@@ -7877,12 +7883,24 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   const validPiece = (p) => p && (p.type === 'wall' || p.type === 'cone') && Number.isInteger(p.i) && Number.isInteger(p.j)
     && (p.type === 'cone' || p.dir === 'h' || p.dir === 'v');
   const validMask = (k) => Array.isArray(k) && k.length === 3;
+  // In JSON Infinity viene serializzato come null: non deve diventare 0 sul client ricevente.
+  function applyNetAmmo(ent, values) {
+    if (!ent?.ammo || !Array.isArray(values)) return;
+    values.slice(0, WEAPONS.length).forEach((value, i) => {
+      if (value === null && WEAPONS[i]?.mag === Infinity) ent.ammo[i] = Infinity;
+      else if (Number.isFinite(+value) && value !== null) ent.ammo[i] = Math.round(clamp(+value, 0, 999));
+    });
+  }
 
   function onMatchMessage(m, code = match?.code) {
     if (m.t === 'toss') { addNade(['splash', 'boogie'].includes(m.k) ? m.k : 'granata', num(m.x0, 0, ARENA_W), num(m.y0, 0, ARENA_H), num(m.x, 0, ARENA_W), num(m.y, 0, ARENA_H), bots.find((b) => b.netCode === code) || (match?.br || match?.multi ? undefined : bot), true); return; }
     if (m.t === 'ping') { const q = bots.find((b) => b.netCode === code); if (q) q.ping = { x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H) }; return; }
     if (match?.br) {
       const remote = bots.find((entry) => entry.isRemote && entry.netCode === code);
+      if (m.t === 'rocket' && remote) {
+        rockets.push({ x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H), a: num(m.a, -10, 10), from: remote, ghost: true });
+        return;
+      }
       if (m.t === 'brWorldRequest' && match.host && remote) { sendBRWorldSnapshot(code); return; }
       if (m.t === 'brChest' && match.host && remote && BR) {
         const index = Math.round(num(m.i, -1, BR.chests.length - 1)), chest = BR.chests[index];
@@ -7922,7 +7940,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       if (m.t === 'brInventory' && !match.host && code === (match.hostCode || match.code)) {
         if (Array.isArray(m.loadout)) me.loadout = [...new Set(m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length))].slice(0, 6);
         me.slot = Math.round(num(m.slot, me.slot || 0, WEAPONS.length - 1));
-        if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) me.ammo[i] = Math.round(num(v, 0, 999)); });
+        applyNetAmmo(me, m.ammo);
         if (m.rarity && typeof m.rarity === 'object') { me.weaponRarity = {}; Object.entries(m.rarity).slice(0, 6).forEach(([i, rarity]) => { if (BR_RARITIES.some((r) => r.id === rarity)) me.weaponRarity[i] = rarity; }); }
         return;
       }
@@ -7935,15 +7953,16 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
         remote.slot = Math.round(num(m.sl, 0, WEAPONS.length - 1)); remote.air = num(m.air, 0, 1); remote.bus = !!m.bus;
         remote.jumpT = num(m.j, 0, JUMP_TIME); remote.danceT = num(m.dance, 0, 99); remote.move = Math.round(num(m.move, 0, MOVES.length - 1));
         remote.loadout = Array.isArray(m.loadout) ? [...new Set(m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length))].slice(0, 6) : remote.loadout;
-        if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) remote.ammo[i] = Math.round(num(v, 0, 999)); });
+        applyNetAmmo(remote, m.ammo);
         if (m.rarity && typeof m.rarity === 'object') Object.entries(m.rarity).slice(0, 6).forEach(([i, rarity]) => { if (BR_RARITIES.some((r) => r.id === rarity)) { remote.weaponRarity ||= {}; remote.weaponRarity[i] = rarity; } });
+        remote.hook = m.hook && Number.isFinite(+m.hook.x) && Number.isFinite(+m.hook.y) ? { x: num(m.hook.x, 0, ARENA_W), y: num(m.hook.y, 0, ARENA_H) } : null;
         remote.pet = Math.round(num(m.pet, 0, PETS.length - 1)); remote.mats = Math.round(num(m.mats, 0, 999));
         if (BR && Number.isFinite(+m.brT) && !match.host && code === (match.hostCode || match.code)) BR.t = num(m.brT, BR.t, 10000);
         if (zone && m.zone && !match.host && code === (match.hostCode || match.code)) { zone.x = num(m.zone.x, zone.x, ARENA_W); zone.y = num(m.zone.y, zone.y, ARENA_H); zone.r = num(m.zone.r, zone.r, ARENA_W); zone.t = num(m.zone.t, zone.t, 1e6); }
         finishZoneIfAlone(); return;
       }
       if (m.t === 'brHit' && gameState === 'playing') { shotKey = netShot(code, m.s); zoneHit(me, num(m.d, 0, 100), !!m.c, remote || null, !!m.storm); shotKey = 0; return; }
-      if (m.t === 'brElim' && remote) { if (Number.isFinite(+m.x)) remote.x = num(m.x, 0, ARENA_W); if (Number.isFinite(+m.y)) remote.y = num(m.y, 0, ARENA_H); if (Array.isArray(m.loadout)) remote.loadout = m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6); if (Array.isArray(m.ammo)) m.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) remote.ammo[i] = Math.round(num(v, 0, 999)); }); remote.hp = 0; remote.shield = 0; if (match.host) dropLoot(remote); if (m.killer === myCode) stat('k'); sendBRWorldSnapshot(); finishZoneIfAlone(); return; }
+      if (m.t === 'brElim' && remote) { if (Number.isFinite(+m.x)) remote.x = num(m.x, 0, ARENA_W); if (Number.isFinite(+m.y)) remote.y = num(m.y, 0, ARENA_H); if (Array.isArray(m.loadout)) remote.loadout = m.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6); applyNetAmmo(remote, m.ammo); remote.hp = 0; remote.shield = 0; if (match.host) dropLoot(remote); if (m.killer === myCode) stat('k'); sendBRWorldSnapshot(); finishZoneIfAlone(); return; }
       if (m.t === 'brLeave' || m.t === 'leave') return brDrop(code);
       if (m.t === 'brBotState' && !match.host && Array.isArray(m.bots)) {
         m.bots.slice(0, 23).forEach((state) => {
@@ -7954,7 +7973,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
           ent.slot = Math.round(num(state.sl, 0, WEAPONS.length - 1)); ent.jumpT = num(state.j, 0, JUMP_TIME);
           ent.danceT = num(state.dance, 0, 99); ent.move = Math.round(num(state.move, 0, MOVES.length - 1));
           ent.loadout = Array.isArray(state.loadout) ? state.loadout.filter((w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length).slice(0, 6) : ent.loadout;
-          if (Array.isArray(state.ammo)) state.ammo.slice(0, WEAPONS.length).forEach((v, i) => { if (Number.isFinite(+v)) ent.ammo[i] = Math.round(num(v, 0, 999)); });
+          applyNetAmmo(ent, state.ammo);
           ent.pet = Math.round(num(state.pet, 0, PETS.length - 1));
           if (wasAlive && ent.hp <= 0) drones.push({ x: ent.x, y: ent.y, t: 0, skin: ent.skin });
         });
@@ -7987,6 +8006,10 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     }
     if (match?.multi) {
       const remote = bots.find((entry) => entry.netCode === code);
+      if (m.t === 'rocket' && remote) {
+        rockets.push({ x: num(m.x, 0, ARENA_W), y: num(m.y, 0, ARENA_H), a: num(m.a, -10, 10), from: remote, ghost: true });
+        return;
+      }
       if (m.t === 'zstate' && remote) {
         remote.nx = num(m.x, 0, ARENA_W); remote.ny = num(m.y, 0, ARENA_H);
         remote.angle = num(m.a, -10, 10); remote.slot = Math.round(num(m.sl, 0, WEAPONS.length - 1));
@@ -8104,6 +8127,7 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       send({ t: 'brState', seq: ++brStateSeq, x: player.x, y: player.y, a: player.angle, sl: player.slot, hp: player.hp, sh: player.shield,
         air: player.air, bus: player.bus, j: Math.max(0, player.jumpT), dance: player.danceT || 0, move: player.move || 0,
         loadout: (player.loadout || [0]).slice(0, 6), ammo: Array.from(player.ammo || []).slice(0, WEAPONS.length).map((v) => Number.isFinite(v) ? clamp(v, 0, 999) : null),
+        hook: player.hook || player.fly?.hook || (player.ride ? { x: player.ride.x, y: player.ride.y } : null),
         rarity: player.weaponRarity || {}, pet: P.pet || 0, mats: player.mats || 0, brT: BR?.t || 0,
         zone: zone ? { x: zone.x, y: zone.y, r: zone.r, t: zone.t } : null, use: !!keys.KeyG });
       if (match.host && now - lastBotState > 100) {
@@ -8125,7 +8149,8 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
     }
     if (match.multi) {
       send({ t: 'zstate', x: player.x, y: player.y, a: player.angle, sl: player.slot, hp: player.hp, sh: player.shield,
-        j: Math.max(0, player.jumpT), d: dance, dr: player.drink ? player.drink.t : -1, st: player.stamina, hook: player.hook || null });
+        j: Math.max(0, player.jumpT), d: dance, dr: player.drink ? player.drink.t : -1, st: player.stamina,
+        hook: player.hook || player.fly?.hook || (player.ride ? { x: player.ride.x, y: player.ride.y } : null) });
       if (match.host && now - lastBotState > 100) {
         lastBotState = now;
         send({ t: 'zbotstate', bots: bots.filter((ent) => ent.isBot && !ent.isRemote).map((ent) => ({
@@ -8441,9 +8466,14 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
   }
   function restartBattleRoyaleSearch() {
     if (!BR && !match?.br) return false;
+    if (party && !party.leader) { soon('SOLO IL LEADER PUÒ AVVIARE LA NUOVA PARTITA'); return true; }
     if (search) { closeSearch(search); search = null; }
-    if (match?.br) { send({ t: 'brLeave' }); endMatch(); }
-    else { BR = null; bots = []; gameState = 'lobby'; }
+    if (match?.br) {
+      // In un gruppo il leader invierà subito brParty: il compagno chiuderà la vecchia BR
+      // quando riceve quel messaggio. brLeave qui lo farebbe apparire come abbandono.
+      if (!party) send({ t: 'brLeave' });
+      endMatch();
+    } else { BR = null; bots = []; gameState = 'lobby'; }
     paused = false; showMap = false; lobbyTab = 'LOBBY'; gameState = 'lobby';
     play(); return true;
   }
@@ -9042,7 +9072,17 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       if (document.activeElement === field) field.blur();
       if (loading() && (gameState !== 'lobby' || exiting())) return;
       if (wheelOpen()) { T.wheelId = e.pointerId; point(e); return; }
-      if (isMenu()) { T.menu = { id: e.pointerId, y: point(e).y, row: scrollRow }; return; }
+      if (isMenu()) {
+        const p = point(e);
+        T.menu = {
+          id: e.pointerId, y: p.y, row: scrollRow,
+          shop: gameState === 'lobby' && lobbyTab === 'NEGOZIO' && shopPick < 0 &&
+            p.x >= SHOP_VIEW.x && p.x <= SHOP_VIEW.x + SHOP_VIEW.w &&
+            p.y >= SHOP_VIEW.y && p.y <= SHOP_VIEW.y + SHOP_VIEW.h,
+          shopScroll
+        };
+        return;
+      }
       const p = toCanvas(e);
       if (gameState !== 'playing') { if (!match) resetRound(); return; }
       if (trainingMode && p.x >= TRAINING_TOGGLE.x && p.x <= TRAINING_TOGGLE.x + TRAINING_TOGGLE.w && p.y >= TRAINING_TOGGLE.y && p.y <= TRAINING_TOGGLE.y + TRAINING_TOGGLE.h) { toggleTrainingDummy(); return; }
@@ -9062,6 +9102,12 @@ CHIAVE,ca8a04,713f12 FIORE,f472b6,166534`.split(/\s+/).map((t) => { const [name,
       else if (id === T.editId) { point(e); updateDrag(); }
       else if (T.menu?.id === id) {
         const p = point(e);
+        if (lobbyTab === 'NEGOZIO' && T.menu.shop && shopPick < 0 && !paused) {
+          const delta = T.menu.y - p.y;
+          if (Math.abs(delta) > 5) T.menu.scrolled = true;
+          if (T.menu.scrolled) shopScroll = clamp(T.menu.shopScroll + delta, 0, shopMax());
+          return;
+        }
         if (lobbyTab !== 'ARMADIETTO' || dancePickSlot >= 0 || lootMode || paused) return;
         const rows = Math.round((T.menu.y - p.y) / 49); // trascina per scorrere l'armadietto
         if (rows) T.menu.scrolled = true;
